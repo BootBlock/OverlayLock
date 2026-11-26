@@ -1,6 +1,7 @@
-//! Watches desktop switches and session locks. The hooks pass input on while the session is
-//! locked and reload their key state on each return, and `--yield-on-ctrl-alt-del` detects the
-//! return from the Ctrl+Alt+Del screen (OL15), told apart from a Win+L lock.
+//! Watches desktop switches and session locks. The hooks pass input on and the overlays are not
+//! raised while the session is locked, the hooks reload their key state on each return, and
+//! `--yield-on-ctrl-alt-del` detects the return from the Ctrl+Alt+Del screen (OL15), told apart
+//! from a Win+L lock.
 //!
 //! Measured on Windows 11 (build 26100): each visit to the secure desktop (Ctrl+Alt+Del, the
 //! lock screen's sign-in) gives one `EVENT_SYSTEM_DESKTOPSWITCH` away from the user's desktop and
@@ -166,8 +167,8 @@ thread_local! {
     static TARGET: Cell<Option<Target>> = const { Cell::new(None) };
 }
 
-/// The desktop-switch hook and the session notification, removed on drop. It runs while input
-/// hooks are installed or `--yield-on-ctrl-alt-del` waits for its signal.
+/// The desktop-switch hook and the session notification, removed on drop. It runs for every lock,
+/// from start until the lock yields or ends.
 pub struct SecureDesktopWatch {
     hook: HWINEVENTHOOK,
     controller: HWND,

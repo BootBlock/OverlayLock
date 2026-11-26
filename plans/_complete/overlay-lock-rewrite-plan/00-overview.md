@@ -144,6 +144,16 @@ process command line, and a config file comes in a later plan.
   to their monitor's new rectangle, new monitors get a window, removed monitors lose theirs. With
   `--monitors cursor` the monitor under the cursor at start is kept, and the primary monitor
   replaces it if it disappears.
+  *Amended on 2026-11-26 at the owner's request:* the overlays stay in front of every other window
+  for the whole lock, not only at start and for 10 s after a display change. Every topmost window
+  shares one band and the last one put there goes in front, so FluidBars and others covered the
+  lock. `src/overlay/zorder.rs` watches `EVENT_OBJECT_REORDER` on the desktop window (one per
+  top-level z-order change in any process, measured on build 26100), with a 1 s timer in case an
+  event never arrives, and raises the overlays (`SWP_NOACTIVATE`, so OL10 holds) when another
+  app's visible, uncloaked window overlaps one. Raises are at least 100 ms apart, which bounds a
+  window in a higher band (the Start menu) or another app fighting for the top. The guard pauses
+  between `WTS_SESSION_LOCK` and `WTS_SESSION_UNLOCK`, so the desktop watch now runs for every
+  lock, and stops at the OL15 yield. It replaces `RAISE_REPEATS`.
 - **OL8 Painting.** Without `--message`, painting is GDI only: the window class brush is a solid
   brush of the background colour and nothing else draws. Direct2D and DirectWrite are never
   initialised. With `--message`, one shared `ID2D1Factory` and `IDWriteFactory` are created at

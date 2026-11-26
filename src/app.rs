@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
@@ -17,6 +18,7 @@ use crate::focus;
 use crate::hooks::keyboard::KeyboardConfig;
 use crate::hooks::{HookConfig, HookThread};
 use crate::monitors::{self, Change, MonitorId, Monitors};
+use crate::overlay::zorder::{self, RaiseLimiter, ZOrderWatch};
 use crate::overlay::{
     ControllerHandle, Overlay, OverlaySet, WM_APP_DISPLAY_CHANGED, WM_APP_UNLOCK, controller,
     window,
@@ -27,13 +29,6 @@ use crate::secure_desktop::{Action, SasDetector, SecureDesktopWatch, Signal};
 
 /// The most times the focus timer repeats the foreground sequence (8 × 250 ms = 2 s, OL10).
 const MAX_FOCUS_ATTEMPTS: u32 = 8;
-
-/// How many times the overlays are raised again after a display change (40 × 250 ms = 10 s).
-///
-/// Other topmost windows, such as desktop bars, set `HWND_TOPMOST` again when the displays change,
-/// which puts them above the overlays. A bar that rebuilds its windows after a monitor is removed
-/// did so more than 2 s after the change on the owner's machine, so the raise repeats for 10 s.
-pub const RAISE_REPEATS: u32 = 40;
 
 /// The state of one lock, shared by every window through an [`Rc`].
 ///
@@ -55,12 +50,16 @@ pub struct App {
     /// `true` once an overlay was foreground: the app never takes the focus again (OL10).
     focus_settled: Cell<bool>,
     focus_attempts: Cell<u32>,
-    /// How many raises are left after the last display change.
-    raises_left: Cell<u32>,
+    /// The z-order event hook that keeps the overlays in front, until the lock yields or ends.
+    zorder: RefCell<Option<ZOrderWatch>>,
+    raises: RaiseLimiter,
+    /// `true` between `WTS_SESSION_LOCK` and `WTS_SESSION_UNLOCK`, when the overlays stay where
+    /// they are so the lock screen is never covered.
+    session_locked: Cell<bool>,
     /// The input hook thread, while `--block-keys` or `--block-mouse` hooks are installed.
     hooks: RefCell<Option<HookThread>>,
     torn_down: Cell<bool>,
-    /// The desktop and session watch, while hooks run or `--yield-on-ctrl-alt-del` waits.
+    /// The desktop and session watch, from start until the lock yields or ends.
     watch: RefCell<Option<SecureDesktopWatch>>,
     detector: RefCell<SasDetector>,
     /// `true` once the lock stepped back after Ctrl+Alt+Del. It lasts until unlock (OL15).
@@ -89,7 +88,9 @@ impl App {
             display_change_pending: Cell::new(false),
             focus_settled: Cell::new(false),
             focus_attempts: Cell::new(0),
-            raises_left: Cell::new(0),
+            zorder: RefCell::new(None),
+            raises: RaiseLimiter::default(),
+            session_locked: Cell::new(false),
             hooks: RefCell::new(None),
             torn_down: Cell::new(false),
             watch: RefCell::new(None),
@@ -136,24 +137,30 @@ impl App {
         if !self.take_focus() {
             controller::start_focus_timer(controller)?;
         }
-        let hooked = self.hooks.borrow().is_some();
-        if hooked || self.options.yield_on_ctrl_alt_del {
-            *self.watch.borrow_mut() = Some(SecureDesktopWatch::start(
-                controller,
-                self.options.yield_on_ctrl_alt_del,
-            )?);
-        }
+        *self.zorder.borrow_mut() = Some(ZOrderWatch::start(controller)?);
+        controller::start_zorder_timer(controller)?;
+        // The watch runs for every lock: the hooks and the z-order guard pause while the session
+        // is locked, and `--yield-on-ctrl-alt-del` needs it for its signal.
+        *self.watch.borrow_mut() = Some(SecureDesktopWatch::start(
+            controller,
+            self.options.yield_on_ctrl_alt_del,
+        )?);
         Ok(())
     }
 
     /// Handles one desktop or session signal and returns what the controller must do.
     ///
-    /// The hooks pass input on while the session is locked, so the lock screen on the same
-    /// desktop works, and reload their key state on each return. With `--yield-on-ctrl-alt-del`,
-    /// the signal also goes to the Ctrl+Alt+Del detector.
+    /// While the session is locked, the hooks pass input on and the overlays are not raised, so
+    /// the lock screen on the same desktop works. The hooks reload their key state on each return.
+    /// With `--yield-on-ctrl-alt-del`, the signal also goes to the Ctrl+Alt+Del detector.
     pub fn desktop_signal(&self, signal: Signal) -> Action {
         if self.watch.borrow().is_none() {
             return Action::None;
+        }
+        match signal {
+            Signal::SessionLock => self.session_locked.set(true),
+            Signal::SessionUnlock => self.session_locked.set(false),
+            Signal::DesktopLeft { .. } | Signal::DesktopReturned | Signal::Settled => {}
         }
         if let Some(hooks) = self.hooks.borrow().as_ref() {
             match signal {
@@ -172,15 +179,18 @@ impl App {
         self.detector.borrow_mut().signal(signal)
     }
 
-    /// Steps back after Ctrl+Alt+Del (OL15): removes the hooks, takes the overlays out of the
-    /// topmost band and stops watching. The overlays stay, and the password (now through
-    /// `WM_CHAR` on a focused overlay) and the timeout still unlock. It lasts until unlock.
+    /// Steps back after Ctrl+Alt+Del (OL15): removes the hooks, stops keeping the overlays in
+    /// front, takes them out of the topmost band and stops watching. The overlays stay, and the
+    /// password (now through `WM_CHAR` on a focused overlay) and the timeout still unlock. It
+    /// lasts until unlock.
     pub fn yield_lock(&self, foreground: Option<HWND>) {
         if self.yielded.replace(true) {
             return;
         }
         let watch = self.watch.borrow_mut().take();
         drop(watch);
+        let zorder = self.zorder.borrow_mut().take();
+        drop(zorder);
         let hooks = self.hooks.borrow_mut().take();
         if let Some(hooks) = hooks {
             hooks.stop();
@@ -248,34 +258,41 @@ impl App {
         attempts < MAX_FOCUS_ATTEMPTS
     }
 
-    /// Reconciles the overlays after a display change and raises them above every other topmost
-    /// window. Returns `true` if the caller should start the raise timer; otherwise, `false`.
-    pub fn after_display_change(self: &Rc<Self>) -> bool {
+    /// Reconciles the overlays after a display change. The controller then keeps them in front,
+    /// as desktop bars set `HWND_TOPMOST` again when the displays change.
+    pub fn after_display_change(self: &Rc<Self>) {
         // A failure leaves every overlay that could be placed, and the lock stays in place, so
         // there is nothing better to do with the error here.
         let _ = self.reconcile(false);
-        self.raise_overlays();
-        let already_running = self.raises_left.get() > 0;
-        self.raises_left.set(RAISE_REPEATS);
-        !already_running
     }
 
-    /// Runs on each raise timer tick. Returns `true` to keep the timer; otherwise, `false`.
-    pub fn raise_tick(&self) -> bool {
-        self.raise_overlays();
-        let left = self.raises_left.get().saturating_sub(1);
-        self.raises_left.set(left);
-        left > 0
-    }
-
-    /// Puts every overlay at the top of the topmost band, without activating it.
-    fn raise_overlays(&self) {
-        if self.yielded.get() {
-            return;
+    /// Puts every overlay back at the top of the topmost band, without activating it, if another
+    /// app's window sits over one of them (see [`zorder`]). Nothing moves after the lock yielded
+    /// or while the session is locked.
+    ///
+    /// Returns how long to wait before checking again when a raise is due but too soon after the
+    /// last one; otherwise, `None`.
+    pub fn keep_in_front(&self) -> Option<Duration> {
+        if self.yielded.get() || self.torn_down.get() || self.session_locked.get() {
+            return None;
         }
-        for hwnd in self.overlays.hwnds() {
+        let placed = self.overlays.placed();
+        let ours: Vec<HWND> = placed.iter().map(|&(hwnd, _)| hwnd).collect();
+        if !placed
+            .iter()
+            .any(|&(hwnd, rect)| zorder::is_overlay_covered(hwnd, rect, &ours))
+        {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some(wait) = self.raises.wait_at(now) {
+            return Some(wait);
+        }
+        self.raises.record(now);
+        for hwnd in ours {
             window::raise(hwnd);
         }
+        None
     }
 
     /// Ends the lock after the message loop has ended: destroys the controller.
@@ -317,6 +334,8 @@ impl App {
         }
         let watch = self.watch.borrow_mut().take();
         drop(watch);
+        let zorder = self.zorder.borrow_mut().take();
+        drop(zorder);
         let hooks = self.hooks.borrow_mut().take();
         if let Some(hooks) = hooks {
             hooks.stop();

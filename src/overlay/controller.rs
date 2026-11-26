@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::zorder::{self, WM_APP_ZORDER_CHANGED};
 use super::{WM_APP_DISPLAY_CHANGED, WM_APP_UNLOCK};
 use crate::app::App;
 use crate::secure_desktop::{self, Action, Signal, WM_APP_DESKTOP_SWITCH};
@@ -25,14 +26,21 @@ const TIMER_FOCUS: usize = 1;
 /// The one-shot `--timeout` timer (OL14).
 const TIMER_TIMEOUT: usize = 2;
 
-/// The timer that raises the overlays again after a display change.
-const TIMER_RAISE: usize = 3;
+/// The repeating timer that checks the overlays are still in front, in case a z-order event never
+/// arrives.
+const TIMER_ZORDER: usize = 3;
 
 /// The one-shot timer that waits for a late session message after a secure desktop visit.
 const TIMER_SAS_SETTLE: usize = 4;
 
-/// The focus retry and raise interval in milliseconds.
+/// The one-shot timer that raises the overlays once the raise interval allows it.
+const TIMER_ZORDER_RETRY: usize = 5;
+
+/// The focus retry interval in milliseconds.
 const FOCUS_INTERVAL_MS: u32 = 250;
+
+/// The interval of [`TIMER_ZORDER`] in milliseconds.
+const ZORDER_CHECK_MS: u32 = 1000;
 
 /// The state of the controller window.
 struct Controller {
@@ -84,6 +92,11 @@ pub fn create(app: &Rc<App>) -> windows::core::Result<HWND> {
 /// Starts the repeating focus timer.
 pub fn start_focus_timer(controller: HWND) -> windows::core::Result<()> {
     set_timer(controller, TIMER_FOCUS, FOCUS_INTERVAL_MS)
+}
+
+/// Starts the repeating timer that checks the overlays are still in front.
+pub fn start_zorder_timer(controller: HWND) -> windows::core::Result<()> {
+    set_timer(controller, TIMER_ZORDER, ZORDER_CHECK_MS)
 }
 
 /// Starts the one-shot timeout timer.
@@ -146,9 +159,22 @@ fn handle(
             Some(LRESULT(0))
         }
         WM_APP_DISPLAY_CHANGED => {
-            if state.app.after_display_change() {
-                let _ = set_timer(hwnd, TIMER_RAISE, FOCUS_INTERVAL_MS);
-            }
+            state.app.after_display_change();
+            keep_in_front(state, hwnd);
+            Some(LRESULT(0))
+        }
+        WM_APP_ZORDER_CHANGED => {
+            zorder::acknowledge();
+            keep_in_front(state, hwnd);
+            Some(LRESULT(0))
+        }
+        WM_TIMER if wparam.0 == TIMER_ZORDER => {
+            keep_in_front(state, hwnd);
+            Some(LRESULT(0))
+        }
+        WM_TIMER if wparam.0 == TIMER_ZORDER_RETRY => {
+            kill_timer(hwnd, TIMER_ZORDER_RETRY);
+            keep_in_front(state, hwnd);
             Some(LRESULT(0))
         }
         WM_APP_DESKTOP_SWITCH => {
@@ -175,25 +201,34 @@ fn handle(
             desktop_signal(state, hwnd, Signal::Settled);
             Some(LRESULT(0))
         }
-        WM_TIMER if wparam.0 == TIMER_RAISE => {
-            if !state.app.raise_tick() {
-                kill_timer(hwnd, TIMER_RAISE);
-            }
-            Some(LRESULT(0))
-        }
         _ => None,
+    }
+}
+
+/// Puts the overlays back in front if they are covered, and sets the retry timer when the raise
+/// must wait.
+fn keep_in_front(state: &Controller, hwnd: HWND) {
+    if let Some(wait) = state.app.keep_in_front() {
+        let milliseconds = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
+        let _ = set_timer(hwnd, TIMER_ZORDER_RETRY, milliseconds);
     }
 }
 
 /// Passes a desktop or session signal to the app and carries out what it asks for.
 fn desktop_signal(state: &Controller, hwnd: HWND, signal: Signal) {
     match state.app.desktop_signal(signal) {
-        Action::None => {}
+        Action::None => {
+            // The overlays are not raised while the session is locked, so they may be behind now.
+            if signal == Signal::SessionUnlock {
+                keep_in_front(state, hwnd);
+            }
+        }
         Action::StartSettleTimer => {
             let _ = set_timer(hwnd, TIMER_SAS_SETTLE, secure_desktop::SETTLE_MS);
         }
         Action::Yield => {
-            kill_timer(hwnd, TIMER_RAISE);
+            kill_timer(hwnd, TIMER_ZORDER);
+            kill_timer(hwnd, TIMER_ZORDER_RETRY);
             // SAFETY: plain query with no preconditions.
             let foreground = unsafe { GetForegroundWindow() };
             state

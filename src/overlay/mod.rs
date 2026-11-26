@@ -2,6 +2,7 @@
 
 pub mod controller;
 pub mod window;
+pub mod zorder;
 
 use std::cell::RefCell;
 
@@ -80,6 +81,15 @@ impl OverlaySet {
             .borrow()
             .iter()
             .map(|overlay| overlay.hwnd)
+            .collect()
+    }
+
+    /// Gets every overlay window with the rectangle it is meant to cover.
+    pub fn placed(&self) -> Vec<(HWND, Rect)> {
+        self.overlays
+            .borrow()
+            .iter()
+            .map(|overlay| (overlay.hwnd, overlay.rect))
             .collect()
     }
 

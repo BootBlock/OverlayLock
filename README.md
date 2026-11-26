@@ -211,6 +211,12 @@ each option.
   focus moves to the overlay on another monitor, so you can carry on typing. With
   `--monitors cursor`, the monitor under the cursor at start stays covered, and the primary
   monitor takes its place if it's removed, along with the keyboard focus.
+- **Always in front.** The overlay stays in front of every other window for the whole lock,
+  including other always-on-top windows such as desktop bars, which would otherwise come forward
+  again when they next put themselves on top. Windows itself keeps a few windows above every
+  app, such as the Start menu, which the Windows key opens unless you add `--block-keys`. While
+  Windows is locked (Win+L) the overlay stays where it is, and after `--yield-on-ctrl-alt-del`
+  steps back it no longer comes forward.
 - **Focus.** At start, OverlayLock brings its window to the front and takes the keyboard focus,
   retrying for up to 2 seconds if another program holds on to it. After that it never takes the
   focus from another program again, so a window you open later (Task Manager, for example) stays
