@@ -59,6 +59,13 @@ impl Rect {
     pub fn height(self) -> i32 {
         self.bottom - self.top
     }
+
+    /// Returns `true` if the two rectangles share at least one pixel; otherwise, `false`. An
+    /// empty rectangle shares no pixel with anything.
+    pub fn intersects(self, other: Self) -> bool {
+        self.left.max(other.left) < self.right.min(other.right)
+            && self.top.max(other.top) < self.bottom.min(other.bottom)
+    }
 }
 
 impl From<RECT> for Rect {
@@ -358,5 +365,35 @@ mod tests {
                 .iter()
                 .all(|m| m.rect.width() > 0 && m.rect.height() > 0)
         );
+    }
+
+    #[test]
+    fn rects_that_share_a_pixel_intersect() {
+        let monitor = rect(0, 1920);
+        let bar = Rect {
+            left: 1800,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(monitor.intersects(bar));
+        assert!(bar.intersects(monitor));
+    }
+
+    #[test]
+    fn rects_that_only_touch_do_not_intersect() {
+        assert!(!rect(0, 1920).intersects(rect(1920, 1920)));
+        assert!(!rect(1920, 1920).intersects(rect(0, 1920)));
+    }
+
+    #[test]
+    fn an_empty_rect_intersects_nothing() {
+        let empty = Rect {
+            left: 10,
+            top: 10,
+            right: 10,
+            bottom: 10,
+        };
+        assert!(!rect(0, 1920).intersects(empty));
     }
 }

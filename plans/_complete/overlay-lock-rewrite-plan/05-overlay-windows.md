@@ -7,7 +7,8 @@
 > display change the overlays are raised to the top of the topmost band, every 250 ms for 10 s
 > (`RAISE_REPEATS` = 40, `App::after_display_change`). It was 2 s at first; in stage 14 an unplug
 > left FluidBars on top (it rebuilds its bars more than 2 s after the change), and with 10 s the
-> rerun covered it. Stage 14 also found that unplugging the monitor whose overlay had the focus
+> rerun covered it. (Replaced on 2026-11-26 by the z-order guard of the OL7 amendment, which
+> keeps the overlays in front for the whole lock.) Stage 14 also found that unplugging the monitor whose overlay had the focus
 > lost the focus; the leaving overlay now hands the focus to another overlay just before it is
 > destroyed (`App::hand_over_focus`), which takes nothing from another app (OL10). With
 > `--monitors cursor` no other overlay exists at that moment; the owner amended OL10 so the
