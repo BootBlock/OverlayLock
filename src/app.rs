@@ -24,6 +24,7 @@ use crate::overlay::{
     window,
 };
 use crate::password::worker::MatchThread;
+use crate::probe;
 use crate::render::TextRenderer;
 use crate::secure_desktop::{Action, SasDetector, SecureDesktopWatch, Signal};
 
@@ -122,23 +123,29 @@ impl App {
         controller::register(self.instance)?;
         let controller = controller::create(self)?;
         self.controller.set(Some(controller));
+        probe::mark("controller");
         let handle = ControllerHandle::new(controller);
         let matching =
             MatchThread::start(self.options.password.clone(), move || handle.post_unlock())?;
         *self.matching.borrow_mut() = Some(matching);
+        probe::mark("matcher");
         // The hooks go in before any overlay shows: a key typed as soon as the screen goes dark
         // must reach the match thread, which `--block-keys` feeds from the hook thread.
         self.start_hooks(handle)?;
+        probe::mark("hooks");
         *self.kept.borrow_mut() = Some(monitors::monitor_at_cursor()?);
         self.reconcile(true)?;
+        probe::mark("covered");
         if let Some(timeout) = self.options.timeout {
             controller::start_timeout(controller, timeout)?;
         }
         if !self.take_focus() {
             controller::start_focus_timer(controller)?;
         }
+        probe::mark("focus");
         *self.zorder.borrow_mut() = Some(ZOrderWatch::start(controller)?);
         controller::start_zorder_timer(controller)?;
+        probe::mark("zorder");
         // The watch runs for every lock: the hooks and the z-order guard pause while the session
         // is locked, and `--yield-on-ctrl-alt-del` needs it for its signal.
         *self.watch.borrow_mut() = Some(SecureDesktopWatch::start(
@@ -401,6 +408,7 @@ impl App {
                             continue;
                         }
                     };
+                    probe::mark("created");
                     self.overlays.insert(Overlay {
                         id: monitor.id.clone(),
                         rect: monitor.rect,
@@ -413,6 +421,7 @@ impl App {
                     };
                     // SAFETY: `hwnd` was just created on this thread.
                     let _ = unsafe { ShowWindow(hwnd, show) };
+                    probe::mark("shown");
                 }
             }
         }
