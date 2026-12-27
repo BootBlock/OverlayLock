@@ -629,7 +629,7 @@ mod tests {
         with_start(&args, fail_at_the_end, |app, started| {
             assert_eq!(started.expect_err("the last step fails").code(), E_FAIL);
             assert!(overlays_of_this_process().is_empty(), "no overlay is left");
-            assert!(app.overlays.hwnds().is_empty());
+            assert_eq!(app.overlays.hwnds(), []);
             assert!(app.hooks.borrow().is_none(), "the hook is out");
             assert!(app.matching.borrow().is_none(), "the match thread ended");
             assert!(app.zorder.borrow().is_none());
