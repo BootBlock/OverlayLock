@@ -435,7 +435,7 @@ mod tests {
             (marks("startup covered=20.0"), marks("startup main=1.0")),
         ];
         assert_eq!(paired_differences(&rounds, "covered"), [-2.0, -3.0]);
-        assert!(paired_differences(&rounds, "main").is_empty());
+        assert_eq!(paired_differences(&rounds, "main"), [0.0; 0]);
         let report = report(&rounds, &mut Random(SEED));
         assert!(report.contains("-2.50 [-3.00, -2.00]"), "{report}");
     }
