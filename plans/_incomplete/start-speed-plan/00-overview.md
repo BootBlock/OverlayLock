@@ -1,6 +1,7 @@
 # Start speed plan
 
-> **Status: in progress.** Stages 01 to 05 are done. Authored 2026-12-27 from a measured audit of the start at commit
+> **Status: incomplete, with two live checks left.** Everything shipped to `main` on 2026-12-27. Left: a start from a
+> desktop shortcut, and typing in a lock with an input method editor installed. Both need the owner at the desktop. Authored 2026-12-27 from a measured audit of the start at commit
 > `f534ceb`. The probes that the plan measures with (`src/probe.rs`) landed with the plan. Filing
 > rules: `plans/_complete/README.md`.
 

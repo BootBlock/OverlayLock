@@ -28,6 +28,9 @@ const DEFAULT_ROUNDS: usize = 40;
 /// The longest that one start may take. The lock's own `--timeout` ends it soon after.
 const START_LIMIT: Duration = Duration::from_secs(15);
 
+/// The exit code of a lock that found another one running.
+const ALREADY_LOCKED: u32 = 3;
+
 /// How many resamples give the bootstrap interval.
 const RESAMPLES: usize = 4_000;
 
@@ -195,29 +198,39 @@ fn time_start(desktop: &PrivateDesktop, exe: &Path, options: &[String]) -> Resul
     let reading = thread::spawn(move || {
         let _ = sender.send(read_marks(reader));
     });
-    let marks = receiver.recv_timeout(START_LIMIT);
+    let marks = match receiver.recv_timeout(START_LIMIT) {
+        Ok(Ok(marks)) => Ok(marks),
+        // The output ended, so the lock has ended too and its exit code tells why.
+        Ok(Err(other)) => Err(no_marks(process.wait()?, &other)),
+        Err(_) => Err(format!("no report within {} s", START_LIMIT.as_secs())),
+    };
     drop(process);
     let _ = reading.join();
-    marks
-        .unwrap_or_else(|_| Err(format!("no report within {} s", START_LIMIT.as_secs())))
-        .map_err(|error| format!("{}: {error}", exe.display()))
+    marks.map_err(|error| format!("{}: {error}", exe.display()))
 }
 
-/// Reads the output of a lock until its marks arrive.
+/// Explains a lock that ended without its marks, from its exit code and what it wrote.
+fn no_marks(code: u32, output: &str) -> String {
+    let cause = match code {
+        ALREADY_LOCKED => "another lock is running, so end it and run this again".to_string(),
+        0 => "it unlocked before it painted, or it has no startup-probes feature".to_string(),
+        code => format!("exit code {code:#x}"),
+    };
+    format!("the lock ended with no 'startup' line: {cause}. Its output: {output:?}")
+}
+
+/// Reads the output of a lock until its marks arrive. Without them, the error is all that it wrote.
 fn read_marks(output: PipeReader) -> Result<Marks, String> {
     let mut other = String::new();
     for line in BufReader::new(output).lines() {
-        let line = line.map_err(|error| format!("cannot read the output: {error}"))?;
+        let line = line.unwrap_or_else(|error| format!("cannot read the output: {error}"));
         if let Some(marks) = Marks::parse(&line) {
             return Ok(marks);
         }
         other.push_str(&line);
         other.push('\n');
     }
-    Err(format!(
-        "the lock ended with no 'startup' line. Is another lock running, or is this a build \
-         without the startup-probes feature? Its output: {other:?}"
-    ))
+    Err(other)
 }
 
 /// Writes the table: one line for each mark, with the baseline, the working tree and their paired
@@ -346,7 +359,7 @@ impl Random {
 mod tests {
     use super::{
         Comparison, DEFAULT_ROUNDS, Marks, Random, Request, SEED, interval, median, ninetieth,
-        paired_differences, parse, report,
+        no_marks, paired_differences, parse, report,
     };
 
     fn request(line: &str) -> Result<Request, String> {
@@ -405,6 +418,12 @@ mod tests {
         let values: Vec<f64> = (0..10).rev().map(f64::from).collect();
         assert!((ninetieth(&values) - 9.0).abs() < 1e-9);
         assert!((ninetieth(&[4.0]) - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_lock_without_marks_names_its_cause() {
+        assert!(no_marks(3, "").contains("another lock is running"));
+        assert!(no_marks(0xC000_0005, "").contains("exit code 0xc0000005"));
     }
 
     /// The pairs matter: the medians of the two builds alone would give another difference.
