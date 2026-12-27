@@ -116,6 +116,15 @@ impl App {
     }
 
     /// Registers the window classes, makes the controller and covers the monitors.
+    ///
+    /// The time to the covered screen matters most, so only these steps come before the cover:
+    ///
+    /// 1. the window classes and the controller, which the threads below post to
+    /// 2. the match thread, which reports a password it cannot check while the screen is free
+    /// 3. the hooks, so no key typed into the dark screen misses the match thread
+    /// 4. the monitor under the cursor, which `--monitors cursor` and the focus step need
+    ///
+    /// Every other step comes after the cover. `cargo xtask start-time` measures the start.
     pub fn start(self: &Rc<Self>) -> windows::core::Result<()> {
         // SAFETY: plain GDI call; the brush is the overlay class background for the process life.
         let brush = unsafe { CreateSolidBrush(self.options.background.to_colorref()) };

@@ -18,9 +18,11 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+
+use crate::cargo::{EXE, cargo, repository_root};
 
 /// The folder, under the repository root, that receives the installed build.
 const INSTALL_DIR: &str = "!Distribution";
@@ -36,10 +38,6 @@ const HOST_TARGET: Target = TARGETS[if cfg!(target_arch = "aarch64") {
 } else {
     0
 }];
-
-/// The file name of the executable Cargo builds, and of the copy earlier versions of this task
-/// installed into `!Distribution\`.
-const EXE: &str = "overlay-lock.exe";
 
 /// The files shipped beside the executable, relative to the repository root.
 const EXTRA_FILES: [&str; 2] = ["LICENSE", "README.md"];
@@ -169,6 +167,11 @@ fn remove_superseded(folder: &Path) -> Result<(), String> {
     }
 }
 
+/// Builds the release executable for `target` and returns its path.
+fn build(root: &Path, target: Target) -> Result<PathBuf, String> {
+    crate::cargo::build(root, &["--target", target.triple])
+}
+
 /// Builds each target and writes its release zip and `SHA256SUMS.txt` into `folder`. Other files
 /// in `folder` are left alone.
 fn write_zips(root: &Path, folder: &Path, targets: &[Target]) -> Result<(), String> {
@@ -198,14 +201,6 @@ fn write_zips(root: &Path, folder: &Path, targets: &[Target]) -> Result<(), Stri
         .map_err(|error| format!("cannot write {}: {error}", sums_path.display()))?;
     println!("{}", sums_path.display());
     Ok(())
-}
-
-/// Gets the repository root: the parent of the `xtask` package.
-fn repository_root() -> Result<PathBuf, String> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "cannot find the repository root".to_string())
 }
 
 /// Gets the version of the `overlay-lock` package as Cargo resolves it, through `cargo pkgid`.
@@ -244,78 +239,9 @@ fn version_from_pkgid(pkgid: &str) -> Option<&str> {
     (!version.is_empty()).then_some(version)
 }
 
-/// Gets the Cargo that runs this task, or `cargo` from `PATH` outside `cargo run`.
-fn cargo() -> std::ffi::OsString {
-    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
-}
-
 /// Gets the zip file name for a version and a target, such as `overlay-lock-0.2.0-x64.zip`.
 fn zip_name(version: &str, target: Target) -> String {
     format!("overlay-lock-{version}-{}.zip", target.name)
-}
-
-/// Builds the release executable for `target` and returns its path, as Cargo reports it, so a
-/// `CARGO_TARGET_DIR` or `build.target-dir` setting is followed.
-fn build(root: &Path, target: Target) -> Result<PathBuf, String> {
-    let output = Command::new(cargo())
-        .current_dir(root)
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "--package",
-            "overlay-lock",
-            "--target",
-            target.triple,
-            "--message-format=json-render-diagnostics",
-        ])
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|error| format!("cannot start cargo: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "cargo build for {} failed ({})",
-            target.triple, output.status
-        ));
-    }
-    let messages = String::from_utf8_lossy(&output.stdout);
-    let exe = messages
-        .lines()
-        .filter(|line| line.contains(r#""reason":"compiler-artifact""#))
-        .filter_map(|line| json_string_field(line, "executable"))
-        .find(|path| Path::new(path).file_name() == Some(EXE.as_ref()))
-        .ok_or_else(|| format!("cargo build for {} reported no {EXE}", target.triple))?;
-    Ok(PathBuf::from(exe))
-}
-
-/// Gets the string value of the first `"key":"..."` member in one line of Cargo's JSON messages,
-/// with its JSON escapes decoded, or `None` if the line has no such string member.
-fn json_string_field(line: &str, key: &str) -> Option<String> {
-    let start = line.find(&format!("\"{key}\":\""))? + key.len() + 4;
-    let mut value = String::new();
-    let mut chars = line[start..].chars();
-    loop {
-        match chars.next()? {
-            '"' => return Some(value),
-            '\\' => match chars.next()? {
-                '"' => value.push('"'),
-                '\\' => value.push('\\'),
-                '/' => value.push('/'),
-                'b' => value.push('\u{8}'),
-                'f' => value.push('\u{c}'),
-                'n' => value.push('\n'),
-                'r' => value.push('\r'),
-                't' => value.push('\t'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    let unit = u16::from_str_radix(&hex, 16).ok()?;
-                    value.push(char::from_u32(u32::from(unit))?);
-                }
-                _ => return None,
-            },
-            other => value.push(other),
-        }
-    }
 }
 
 /// Writes the zip: the executable as `exe_name`, then the extra files from the repository root.
@@ -397,8 +323,8 @@ fn sum_line(digest: &[u8; 32], name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOST_TARGET, INSTALL_DIR, TARGETS, exe_name, install, json_string_field, package,
-        parse_target, sha256, sum_line, version_from_pkgid, zip_name,
+        HOST_TARGET, INSTALL_DIR, TARGETS, exe_name, install, package, parse_target, sha256,
+        sum_line, version_from_pkgid, zip_name,
     };
     use std::fs;
 
@@ -435,7 +361,7 @@ mod tests {
     /// root manifest must hold the version it gives, as the `[package]` table's version line.
     #[test]
     fn package_version_is_the_root_manifest_version() {
-        let root = super::repository_root().expect("the root is found");
+        let root = crate::cargo::repository_root().expect("the root is found");
         let version = super::package_version(&root).expect("cargo pkgid gives a version");
         let manifest = include_str!("../../Cargo.toml");
         let package = manifest
@@ -446,30 +372,6 @@ mod tests {
             package.contains(&format!("\nversion = \"{version}\"")),
             "{version} is not the [package] version"
         );
-    }
-
-    /// A line in the form `cargo build --message-format=json` printed for this workspace.
-    #[test]
-    fn json_string_field_decodes_a_windows_path() {
-        let line = r#"{"reason":"compiler-artifact","package_id":"path+file:///P:/x#overlay-lock@0.1.0","filenames":["P:\\x\\target\\release\\overlay-lock.exe"],"executable":"P:\\x\\target\\release\\overlay-lock.exe","fresh":true}"#;
-        assert_eq!(
-            json_string_field(line, "executable").as_deref(),
-            Some(r"P:\x\target\release\overlay-lock.exe")
-        );
-    }
-
-    #[test]
-    fn json_string_field_decodes_escapes_and_rejects_bad_input() {
-        assert_eq!(
-            json_string_field(r#"{"k":"a\"b\/c\u0041"}"#, "k").as_deref(),
-            Some("a\"b/cA")
-        );
-        assert_eq!(
-            json_string_field(r#"{"executable":null}"#, "executable"),
-            None
-        );
-        assert_eq!(json_string_field(r#"{"k":"no end"#, "k"), None);
-        assert_eq!(json_string_field(r#"{"k":"bad \q"}"#, "k"), None);
     }
 
     /// Installs each executable under its target's name and replaces the extra files, keeps

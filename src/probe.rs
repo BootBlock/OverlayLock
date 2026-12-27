@@ -6,8 +6,8 @@
 //! milliseconds since Windows created the process, in the order they happened, such as
 //! `startup main=11.412 ... covered=22.031 ... painted=36.900`.
 //!
-//! A probe build is still a real lock: give it `--timeout`, and start it on a desktop of its own
-//! so that it never covers the one in use.
+//! `cargo xtask start-time` builds the program with the probes and times its starts. A probe build
+//! is still a real lock: that command starts it on a private desktop, with `--timeout`.
 
 #[cfg(feature = "startup-probes")]
 pub use enabled::{mark, painted, started};
