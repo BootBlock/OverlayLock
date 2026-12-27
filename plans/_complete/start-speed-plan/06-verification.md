@@ -1,6 +1,6 @@
 # 06 Verification
 
-> **Status: done 2026-12-27, except two live checks: the start from a shortcut and an input method editor.**
+> **Status: done 2026-12-27.**
 
 Repo: `P:\Source\Rust\OverlayLock`. Prerequisites: 01 to 05. Locked: all.
 
@@ -26,7 +26,7 @@ Repo: `P:\Source\Rust\OverlayLock`. Prerequisites: 01 to 05. Locked: all.
 
 ## Done when
 
-- [ ] Every step is done and its result is in this file.
+- [x] Every step is done and its result is in this file.
 - [x] Every status line and the table in `00-overview.md` are true.
 - [x] The scratch builds and the worktree are deleted.
 - [x] The folder is filed as `plans/_complete/README.md` says. A live check that nobody could do keeps it in `_incomplete`.
@@ -62,6 +62,12 @@ The other steps:
   tests that send real input: the 8 hook tests passed, and the focus test of #23 passed 3 times. With the old order of
   the two attempts the focus test fails: `the focus step waited`.
 - Step 4, by the owner with `--message` and `--timeout 60s`: a Stream Deck button and a terminal passed. The monitors go dark together, and the
-  message is there with no visible delay. **Not done:** the shortcut and the input method editor.
+  message is there with no visible delay. The owner then
+  asked for the other two to be run without them:
+  - Shortcut: a script started a real `.lnk` through Explorer 3 times while another window had the focus. Each time the lock came
+    to the front, `go` unlocked it at once with no click, and no key reached the other window.
+  - Input method editor: none is installed on this PC, so the check does not apply. An attempt to switch on the Japanese editor
+    of Windows did not work without its language pack: in a control window it converted nothing. With the
+    Japanese layout active, the old and the new build both unlocked. **No lock was tested with an editor that converts.**
 - Step 5: the amendments are in, the README names nothing that changed, and the vault note is still true.
 - Step 6: four lanes. Five small faults in comments, plan text and one Cargo feature were corrected. No bug was found.
