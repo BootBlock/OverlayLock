@@ -65,6 +65,9 @@ pub struct App {
     detector: RefCell<SasDetector>,
     /// `true` once the lock stepped back after Ctrl+Alt+Del. It lasts until unlock (OL15).
     yielded: Cell<bool>,
+    /// A step that a test adds at the end of the start, to make the start fail there.
+    #[cfg(test)]
+    last_step: Cell<fn(&App) -> windows::core::Result<()>>,
 }
 
 impl App {
@@ -97,6 +100,8 @@ impl App {
             watch: RefCell::new(None),
             detector: RefCell::new(SasDetector::default()),
             yielded: Cell::new(false),
+            #[cfg(test)]
+            last_step: Cell::new(|_| Ok(())),
         })
     }
 
@@ -125,7 +130,16 @@ impl App {
     /// 4. the monitor under the cursor, which `--monitors cursor` and the focus step need
     ///
     /// Every other step comes after the cover. `cargo xtask start-time` measures the start.
+    ///
+    /// A step that fails releases the lock before this returns the error, so the report of the
+    /// error never opens behind the overlays while the hooks block the input.
     pub fn start(self: &Rc<Self>) -> windows::core::Result<()> {
+        self.start_steps().inspect_err(|_| {
+            self.release();
+        })
+    }
+
+    fn start_steps(self: &Rc<Self>) -> windows::core::Result<()> {
         // SAFETY: plain GDI call; the brush is the overlay class background for the process life.
         let brush = unsafe { CreateSolidBrush(self.options.background.to_colorref()) };
         window::register(self.instance, brush)?;
@@ -161,6 +175,8 @@ impl App {
             controller,
             self.options.yield_on_ctrl_alt_del,
         )?);
+        #[cfg(test)]
+        self.last_step.get()(self)?;
         Ok(())
     }
 
@@ -203,14 +219,7 @@ impl App {
         if self.yielded.replace(true) {
             return;
         }
-        let watch = self.watch.borrow_mut().take();
-        drop(watch);
-        let zorder = self.zorder.borrow_mut().take();
-        drop(zorder);
-        let hooks = self.hooks.borrow_mut().take();
-        if let Some(hooks) = hooks {
-            hooks.stop();
-        }
+        self.release_guards();
         // Keys typed into the hook do not join keys typed into an overlay later.
         if let Some(matching) = self.matching.borrow().as_ref() {
             matching.units().clear();
@@ -219,6 +228,19 @@ impl App {
         let foreground = foreground.filter(|window| !ours.contains(window));
         for hwnd in ours {
             window::lower(hwnd, foreground);
+        }
+    }
+
+    /// Stops everything that holds the lock except the overlays: the desktop and session watch, the
+    /// z-order guard and the input hooks.
+    fn release_guards(&self) {
+        let watch = self.watch.borrow_mut().take();
+        drop(watch);
+        let zorder = self.zorder.borrow_mut().take();
+        drop(zorder);
+        let hooks = self.hooks.borrow_mut().take();
+        if let Some(hooks) = hooks {
+            hooks.stop();
         }
     }
 
@@ -311,8 +333,10 @@ impl App {
         None
     }
 
-    /// Ends the lock after the message loop has ended: destroys the controller.
+    /// Ends the lock when no message loop runs, after a normal end or a failure: releases what
+    /// still holds it and destroys the controller.
     pub fn finish(&self) {
+        self.release();
         if let Some(controller) = self.controller.take() {
             // SAFETY: the controller is a window of this thread that still exists.
             let _ = unsafe { DestroyWindow(controller) };
@@ -343,19 +367,24 @@ impl App {
         }
     }
 
-    /// Destroys every overlay and ends the message loop. Runs on the controller's message.
+    /// Releases the lock and ends the message loop. Runs on the controller's message.
     pub fn teardown(&self) {
+        if self.release() {
+            // SAFETY: plain call on the UI thread.
+            unsafe { PostQuitMessage(0) };
+        }
+    }
+
+    /// Gives the screen and the input back: stops the guards and the match thread and destroys
+    /// every overlay. Only the first call acts, and it returns `true`; otherwise, `false`.
+    ///
+    /// It posts no quit message, because one in the queue closes the message box of an error at
+    /// once.
+    fn release(&self) -> bool {
         if self.torn_down.replace(true) {
-            return;
+            return false;
         }
-        let watch = self.watch.borrow_mut().take();
-        drop(watch);
-        let zorder = self.zorder.borrow_mut().take();
-        drop(zorder);
-        let hooks = self.hooks.borrow_mut().take();
-        if let Some(hooks) = hooks {
-            hooks.stop();
-        }
+        self.release_guards();
         let matching = self.matching.borrow_mut().take();
         if let Some(matching) = matching {
             matching.stop();
@@ -364,8 +393,7 @@ impl App {
             // SAFETY: each overlay is a window of this thread that still exists.
             let _ = unsafe { DestroyWindow(hwnd) };
         }
-        // SAFETY: plain call on the UI thread.
-        unsafe { PostQuitMessage(0) };
+        true
     }
 
     /// Notes that the displays changed. Each overlay receives the broadcast, so only the first
@@ -380,8 +408,11 @@ impl App {
     /// sized to its monitor. `activate` shows the cursor monitor's overlay with activation.
     ///
     /// Every change is attempted even when one fails, so one failed window never leaves another
-    /// monitor uncovered; the first failure is returned.
+    /// monitor uncovered; the first failure is returned. After the release it does nothing.
     pub fn reconcile(self: &Rc<Self>, activate: bool) -> windows::core::Result<()> {
+        if self.torn_down.get() {
+            return Ok(());
+        }
         self.display_change_pending.set(false);
         let all = monitors::enumerate()?;
         let kept = self.kept.borrow().clone();
@@ -483,14 +514,45 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use windows::Win32::Foundation::{E_FAIL, HWND};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsWindow, MSG, PM_NOREMOVE, PeekMessageW, WM_QUIT,
+    };
+    use windows::core::PCWSTR;
+
     use super::App;
     use crate::cli::{Command, parse};
+    use crate::overlay::window::CLASS;
 
     fn app(args: &[&str]) -> App {
         let Ok(Command::Run(options)) = parse(args.iter().map(std::ffi::OsString::from)) else {
             panic!("{args:?} is not a lock command line");
         };
         App::new(options).expect("the app builds")
+    }
+
+    /// Gets the overlay windows of this process, whether an [`App`] knows them or not.
+    fn overlays_of_this_process() -> Vec<HWND> {
+        let next = |after: Option<HWND>| {
+            // SAFETY: plain search; the class name is static.
+            unsafe { FindWindowExW(None, after, CLASS, PCWSTR::null()) }.ok()
+        };
+        std::iter::successors(next(None), |&hwnd| next(Some(hwnd)))
+            .filter(|&hwnd| {
+                let mut owner = 0;
+                // SAFETY: plain query; `owner` is writable.
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
+                owner == std::process::id()
+            })
+            .collect()
+    }
+
+    fn a_quit_message_waits() -> bool {
+        let mut message = MSG::default();
+        // SAFETY: `message` is writable, and the message stays in the queue of this thread.
+        unsafe { PeekMessageW(&raw mut message, None, WM_QUIT, WM_QUIT, PM_NOREMOVE) }.as_bool()
     }
 
     #[test]
@@ -505,5 +567,37 @@ mod tests {
                 .text_renderer()
                 .is_some()
         );
+    }
+
+    /// Issue #24: the error of a late step was reported behind the overlays, with the input
+    /// still blocked.
+    #[test]
+    fn a_start_that_fails_late_releases_the_lock_before_it_returns() {
+        let app = Rc::new(app(&["-p", "go", "--block-mouse", "--timeout", "20s"]));
+        app.last_step.set(|app| {
+            assert!(!app.overlays.hwnds().is_empty(), "the overlays are up");
+            assert!(app.hooks.borrow().is_some(), "the hook is in");
+            assert!(app.zorder.borrow().is_some(), "the z-order guard runs");
+            assert!(app.watch.borrow().is_some(), "the session watch runs");
+            Err(E_FAIL.into())
+        });
+
+        let error = app.start().expect_err("the last step fails");
+
+        assert_eq!(error.code(), E_FAIL);
+        assert!(overlays_of_this_process().is_empty(), "no overlay is left");
+        assert!(app.overlays.hwnds().is_empty());
+        assert!(app.hooks.borrow().is_none(), "the hook is out");
+        assert!(app.matching.borrow().is_none(), "the match thread ended");
+        assert!(app.zorder.borrow().is_none());
+        assert!(app.watch.borrow().is_none());
+        app.reconcile(false).expect("it does nothing");
+        assert!(app.overlays.hwnds().is_empty(), "no overlay comes back");
+
+        let controller = app.controller.get().expect("the controller is still there");
+        app.finish();
+        // SAFETY: plain query with any window handle.
+        assert!(!unsafe { IsWindow(Some(controller)) }.as_bool());
+        assert!(!a_quit_message_waits(), "it would close the message box");
     }
 }

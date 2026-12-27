@@ -1,6 +1,6 @@
 # Start speed plan
 
-> **Status: in progress.** Stage 01 is done. Authored 2026-12-27 from a measured audit of the start at commit
+> **Status: in progress.** Stages 01 to 02 are done. Authored 2026-12-27 from a measured audit of the start at commit
 > `f534ceb`. The probes that the plan measures with (`src/probe.rs`) landed with the plan. Filing
 > rules: `plans/_complete/README.md`.
 
