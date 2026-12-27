@@ -1,7 +1,7 @@
 //! The state of one lock: the options, the match thread, the overlay windows and the controller
 //! window, and the single path that unlocks.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -38,8 +38,8 @@ const MAX_FOCUS_ATTEMPTS: u32 = 8;
 pub struct App {
     options: Options,
     instance: HINSTANCE,
-    /// The message renderer, made only when `--message` is given (OL8).
-    text: Option<TextRenderer>,
+    /// The message renderer, made only when `--message` is given, straight after the cover (OL8).
+    text: OnceCell<TextRenderer>,
     /// The thread that matches typed units against the password (OL6), from start to teardown.
     matching: RefCell<Option<MatchThread>>,
     overlays: OverlaySet,
@@ -86,15 +86,10 @@ impl App {
     pub fn new(options: Options) -> windows::core::Result<Self> {
         // SAFETY: `None` asks for the handle of the executable itself, which needs no release.
         let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }?.into();
-        let text = options
-            .message
-            .as_ref()
-            .map(|style| TextRenderer::new(style, options.background))
-            .transpose()?;
         Ok(Self {
             options,
             instance,
-            text,
+            text: OnceCell::new(),
             matching: RefCell::new(None),
             overlays: OverlaySet::default(),
             kept: RefCell::new(None),
@@ -116,9 +111,9 @@ impl App {
         })
     }
 
-    /// Gets the message renderer, if `--message` was given.
+    /// Gets the message renderer, if `--message` was given and the screen is covered.
     pub fn text_renderer(&self) -> Option<&TextRenderer> {
-        self.text.as_ref()
+        self.text.get()
     }
 
     /// Gets the module instance that owns the window classes.
@@ -140,7 +135,8 @@ impl App {
     /// 3. the hooks, so no key typed into the dark screen misses the match thread
     /// 4. the monitor under the cursor, which `--monitors cursor` and the focus step need
     ///
-    /// Every other step comes after the cover. `cargo xtask start-time` measures the start.
+    /// Every other step comes after the cover, the ones that the user notices first: the message,
+    /// then the focus, then the timers and the watches. `cargo xtask start-time` measures the start.
     ///
     /// A step that fails releases the lock before this returns the error, so the report of the
     /// error never opens behind the overlays while the hooks block the input.
@@ -172,13 +168,15 @@ impl App {
         probe::mark("covered");
         #[cfg(test)]
         self.test_step.get()(self, TestPoint::Covered)?;
+        self.show_message()?;
+        let focused = self.take_focus();
+        probe::mark("focus");
         if let Some(timeout) = self.options.timeout {
             controller::start_timeout(controller, timeout)?;
         }
-        if !self.take_focus() {
+        if !focused {
             controller::start_focus_timer(controller)?;
         }
-        probe::mark("focus");
         *self.zorder.borrow_mut() = Some(ZOrderWatch::start(controller)?);
         controller::start_zorder_timer(controller)?;
         probe::mark("zorder");
@@ -190,6 +188,21 @@ impl App {
         )?);
         #[cfg(test)]
         self.test_step.get()(self, TestPoint::End)?;
+        Ok(())
+    }
+
+    /// Makes the message renderer and paints the message on every overlay, if `--message` was
+    /// given.
+    fn show_message(&self) -> windows::core::Result<()> {
+        let Some(style) = &self.options.message else {
+            return Ok(());
+        };
+        let renderer = TextRenderer::new(style, self.options.background)?;
+        let _ = self.text.set(renderer);
+        probe::mark("text");
+        for hwnd in self.overlays.hwnds() {
+            window::paint_now(hwnd);
+        }
         Ok(())
     }
 
@@ -537,6 +550,7 @@ mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use windows::Win32::Foundation::{E_FAIL, HWND};
+    use windows::Win32::Graphics::Gdi::GetUpdateRect;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW,
@@ -575,20 +589,6 @@ mod tests {
         let mut message = MSG::default();
         // SAFETY: `message` is writable, and the message stays in the queue of this thread.
         unsafe { PeekMessageW(&raw mut message, None, WM_QUIT, WM_QUIT, PM_NOREMOVE) }.as_bool()
-    }
-
-    #[test]
-    fn no_text_renderer_without_message() {
-        assert!(app(&["-p", "go"]).text_renderer().is_none());
-    }
-
-    #[test]
-    fn text_renderer_with_message() {
-        assert!(
-            app(&["-p", "go", "--message", "Locked"])
-                .text_renderer()
-                .is_some()
-        );
     }
 
     /// Runs `check` on a real start that calls `step` at each point. Only one lock runs at a time,
@@ -664,6 +664,39 @@ mod tests {
             Ok(())
         };
         with_start(&["-p", "go", "--timeout", "20s"], look, |_, started| {
+            started.expect("the start succeeds");
+        });
+    }
+
+    #[test]
+    fn a_plain_lock_never_makes_the_text_renderer() {
+        let look = |app: &App, _| {
+            assert!(app.text_renderer().is_none());
+            Ok(())
+        };
+        with_start(&["-p", "go", "--timeout", "20s"], look, |app, started| {
+            started.expect("the start succeeds");
+            assert!(app.text_renderer().is_none());
+        });
+    }
+
+    /// Issues #25 and #38: the cover waited for the text set-up, and the text waited for the
+    /// graphics driver and the message loop.
+    #[test]
+    fn the_message_is_made_after_the_cover_and_painted_before_the_loop() {
+        let look = |app: &App, point| {
+            assert_eq!(app.text_renderer().is_some(), point == TestPoint::End);
+            if point == TestPoint::End {
+                for hwnd in app.overlays.hwnds() {
+                    // SAFETY: plain query of a live window of this thread.
+                    let waits = unsafe { GetUpdateRect(hwnd, None, false) }.as_bool();
+                    assert!(!waits, "an overlay still waits for its paint");
+                }
+            }
+            Ok(())
+        };
+        let args = ["-p", "go", "--message", "Locked", "--timeout", "20s"];
+        with_start(&args, look, |_, started| {
             started.expect("the start succeeds");
         });
     }

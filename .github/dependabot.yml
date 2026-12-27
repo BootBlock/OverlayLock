@@ -15,9 +15,14 @@ updates:
           - "windows"
           - "windows-*"
     ignore:
-      # The app and xtask use windows-numerics only for the Vector2 and Matrix3x2 types that the
-      # windows crate's Direct2D API takes, so its version must be the one windows depends on.
-      # Raise it by hand together with windows; a newer windows-numerics alone does not build.
+      # The app uses windows-core for the code that the windows crate's `implement` macro makes, and
+      # xtask uses windows-numerics for the types that the Direct2D API takes. Each version must be
+      # the one windows depends on. Raise them by hand together with windows; a newer one alone does
+      # not build.
+      - dependency-name: windows-core
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
       - dependency-name: windows-numerics
         update-types:
           - version-update:semver-major

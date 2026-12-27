@@ -28,11 +28,6 @@ impl Colour {
     pub fn to_colorref(self) -> COLORREF {
         COLORREF(u32::from(self.r) | u32::from(self.g) << 8 | u32::from(self.b) << 16)
     }
-
-    /// Gets each channel as a fraction from 0 to 1, in red, green, blue order.
-    pub fn to_unit_rgb(self) -> [f32; 3] {
-        [self.r, self.g, self.b].map(|channel| f32::from(channel) / 255.0)
-    }
 }
 
 /// The reason a colour did not parse.

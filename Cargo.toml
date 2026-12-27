@@ -16,16 +16,15 @@ members = [".", "xtask"]
 
 [dependencies]
 lexopt = "0.3.2"
-# Vector2 for Direct2D: part of the windows crate family, which does not re-export it. Keep it at
-# the version the windows crate depends on (see .github/dependabot.yml).
-windows-numerics = "0.3.1"
+# The `implement` macro, which makes the DirectWrite text renderer, names this crate in its code. It
+# is part of the windows crate family. Keep it at the version the windows crate depends on (see
+# .github/dependabot.yml).
+windows-core = "0.62.2"
 
 [dependencies.windows]
 version = "0.62.2"
 features = [
     "Win32_Foundation",
-    "Win32_Graphics_Direct2D",
-    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectWrite",
     # DWMWA_CLOAKED, so the z-order guard ignores cloaked windows that draw nothing.
     "Win32_Graphics_Dwm",

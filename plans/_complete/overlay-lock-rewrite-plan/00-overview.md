@@ -71,6 +71,9 @@ process command line, and a config file comes in a later plan.
   interfaces) and `lexopt` 0.3 (minimal, strict argument parser). Build: `winresource` 0.1. The icon
   tool `xtask` uses only `windows` (DirectWrite, Direct2D, WIC). Nothing else without a stated reason in the stage. No GUI
   framework, no async runtime, no logging crate.
+  *Amended by the owner on 2026-12-27 (start speed plan):* the program uses DirectWrite but not
+  Direct2D, and `windows-core` 0.62 is a runtime dependency, because the `implement` macro of
+  `windows` expands to paths in it. It was already in the lock file.
 - **OL3 Build profile.** `[profile.release]`: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`,
   `panic = "abort"`, `strip = true`, `debug = false`. `.cargo/config.toml` sets
   `-C target-feature=+crt-static` for both MSVC targets, so the exe needs no VC++ redistributable
@@ -161,6 +164,11 @@ process command line, and a config file comes in a later plan.
   paint, set to the window's DPI, resized on `WM_SIZE`, rebuilt on `WM_DPICHANGED` and on
   `D2DERR_RECREATE_TARGET`. Text is centred, wrapped at 80 % of the monitor width, size in points
   converted to DIPs (`pt × 96 / 72`). Painting happens only on `WM_PAINT`: no timer, no animation.
+  *Amended by the owner on 2026-12-27 (start speed plan):* no Direct2D. DirectWrite draws the text
+  into a GDI bitmap (`IDWriteBitmapRenderTarget1`), which each paint copies to the window, so the
+  graphics driver never starts. The DirectWrite objects are made straight after the cover, and
+  every overlay paints the text before the focus step. A new size or DPI only repaints. The layout
+  rules above stay (#25, #26, #38).
 - **OL9 Cursor.** The window class cursor is null and `WM_SETCURSOR` sets a null cursor, so the
   cursor is hidden only over the overlays and returns when they go. No global `ShowCursor` counter.
 - **OL10 Focus.** At show, the overlay on the cursor's monitor takes the foreground with Lite's

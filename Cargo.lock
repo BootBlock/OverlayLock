@@ -14,7 +14,7 @@ version = "0.3.0"
 dependencies = [
  "lexopt",
  "windows",
- "windows-numerics",
+ "windows-core",
  "winresource",
 ]
 
