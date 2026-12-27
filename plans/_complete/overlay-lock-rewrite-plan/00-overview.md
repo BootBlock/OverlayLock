@@ -170,6 +170,9 @@ process command line, and a config file comes in a later plan.
   *Amended by the owner on 2026-11-08:* when a reconcile destroys the focused overlay (its monitor
   was removed), the focus moves to another overlay before the destroy; if none exists (with
   `--monitors cursor`), the replacement overlay takes the focus back. Nothing else may take it.
+  *Amended by the owner on 2026-12-27 (start speed plan):* every overlay shows without activation,
+  and the focus step follows the last one, because the first activation delays the cover by about
+  8 ms. The step tries `SetForegroundWindow` alone first and attaches only if that fails (#23).
 - **OL11 Keyboard hook.** `--block-keys` installs `WH_KEYBOARD_LL` on a dedicated hook thread with
   its own message loop at `THREAD_PRIORITY_HIGHEST`. It swallows every key event. Key-downs pass
   through its own key state and `ToUnicodeEx` (flag `0x4`, layout of the hook thread at install)
