@@ -1,6 +1,7 @@
 # Start speed plan
 
-> **Status: not started.** Authored 2026-12-27 from a measured audit of the start at commit
+> **Status: incomplete, with two live checks left.** Everything shipped to `main` on 2026-12-27. Left: a start from a
+> desktop shortcut, and typing in a lock with an input method editor installed. Both need the owner at the desktop. Authored 2026-12-27 from a measured audit of the start at commit
 > `f534ceb`. The probes that the plan measures with (`src/probe.rs`) landed with the plan. Filing
 > rules: `plans/_complete/README.md`.
 
@@ -78,13 +79,13 @@ overrides the 2 ms limit that `14-verification.md` of the rewrite plan used to r
 - **ST6 Every stage proves its gain** with interleaved starts against the build before it, and records the
   figures in its file. A stage whose interval includes zero says so.
 - **ST7 The user's screen is never used for timing.** Timed starts and the process tests run on a
-  private desktop (`measure.py`, later `cargo xtask start-time`).
+  private desktop (`cargo xtask start-time`).
 
 ## Stage map
 
 | № | File | Gist | Issues |
 |---|---|---|---|
-| 01 | `01-start-time-command.md` | `cargo xtask start-time` replaces `measure.py` | #39 |
+| 01 | `01-start-time-command.md` | `cargo xtask start-time`: times starts, and runs a command on a private desktop | #39 |
 | 02 | `02-release-on-failure.md` | A failed start releases hooks and overlays before it reports | #24 |
 | 03 | `03-cover-before-activation.md` | Show every overlay, then activate | part of #23 |
 | 04 | `04-text-without-direct2d.md` | Text after the cover, before the focus, without Direct2D | #25, #26, #38 |
@@ -99,7 +100,7 @@ depends on 04, which removes `d2d1.dll` from the imports.
 ## Reference list
 
 - `src/main.rs` (`lock`, `message_loop`, `failure`), `src/app.rs` (`App::new`, `start`, `reconcile`, `take_focus`,
-  `teardown`), `src/focus.rs`, `src/render.rs`, `src/overlay/window.rs` (`create`, `paint`, `refit_text`), `src/probe.rs`
+  `teardown`), `src/focus.rs`, `src/render.rs`, `src/overlay/window.rs` (`create`, `paint`, `repaint`, `paint_now`), `src/probe.rs`
 - `build.rs`, `Cargo.toml`, `xtask/src/main.rs`, `xtask/src/dist.rs` (import checks)
 - OL1 to OL22: `plans/_complete/overlay-lock-rewrite-plan/00-overview.md`
-- Beside this file: `measure.py`, and `prototype_gdi_text.rs` (stage 04)
+- Beside this file: `prototype_gdi_text.rs` (stage 04)

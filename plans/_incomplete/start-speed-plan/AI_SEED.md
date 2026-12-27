@@ -12,7 +12,7 @@ Read `CLAUDE.md`, then `00-overview.md` of the plan in full. The findings are me
 Work in a git worktree of your own, on one lane, strictly in this order: 01 → 02 → 03 → 04 → 05 → 06. For each stage: read its file and the GitHub issues that it names; assign `BootBlock` to each issue before the first change; do the work; run its Done-when checks; tick the boxes; write the measured figures into the file; set its status line to `done <date>`; commit; and go on to the next stage. Land and push through the normal path when the work is finished and reviewed.
 
 Watch-outs:
-- All: a lock covers my screen and takes my keyboard. Start timed locks and `cargo test` only on a private desktop: `python plans/start-speed-plan/measure.py --run cargo test --workspace` until stage 01 replaces the script with `cargo xtask start-time`. Every lock has `--timeout 60s` or less.
+- All: a lock covers my screen and takes my keyboard. Start timed locks and `cargo test` only on a private desktop: `cargo xtask start-time --run cargo test --workspace`. Every lock has `--timeout 60s` or less.
 - All: build probe builds with `cargo build --release --features startup-probes`. The probes stay in the code, and they stay off by default. No release turns them on. When you move a start step, keep or move its mark.
 - All: compare builds in interleaved starts, and run the old build against itself first to see the noise. An interval that includes zero is not a gain, so say so.
 - 01: keep a probe build of the code before stage 02 as `before.exe` in scratch. Every later stage compares with it.

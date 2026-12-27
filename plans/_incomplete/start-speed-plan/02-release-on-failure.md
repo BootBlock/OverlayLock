@@ -1,6 +1,6 @@
 # 02 Release everything when the start fails
 
-> **Status: not started.**
+> **Status: done 2026-12-27.**
 
 Repo: `P:\Source\Rust\OverlayLock`. Prerequisites: 01. Locked: ST4. Closes #24. Read the whole issue first.
 
@@ -25,7 +25,15 @@ box then opens behind the overlays. Stage 04 adds one more late step that can fa
 
 ## Done when
 
-- [ ] A test injects a failure after the overlays show, and finds no overlay and no hook when the error is reported. It
+- [x] A test injects a failure after the overlays show, and finds no overlay and no hook when the error is reported. It
       fails on the old code.
-- [ ] `cargo xtask start-time --against before.exe` shows no loss.
-- [ ] The four checks in `CLAUDE.md` pass.
+- [x] `cargo xtask start-time --against before.exe` shows no loss.
+- [x] The four checks in `CLAUDE.md` pass.
+
+## Result (2026-12-27)
+
+- `start` releases on a failure, and `finish` does the same for the message loop, before `main` reports. The test adds a
+  failing last step through `App::test_step` (at `TestPoint::End`), which exists only in a test build. Without the release it fails:
+  `no overlay is left`.
+- Against `before.exe`, 100 starts: `covered` -1.15 ms [-2.39, +0.51], `focus` -1.18 ms [-2.30, +0.46]. Both intervals
+  include zero: no loss and no gain.

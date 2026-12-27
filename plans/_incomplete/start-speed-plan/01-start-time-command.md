@@ -1,10 +1,10 @@
 # 01 The start-time command
 
-> **Status: not started.**
+> **Status: done 2026-12-27.**
 
 Repo: `P:\Source\Rust\OverlayLock`. Prerequisites: none. Locked: ST5, ST6, ST7. Closes #39.
 
-`measure.py` works, but it is a plan tool in another language. Port it to `cargo xtask start-time`, so
+`measure.py` (deleted at the end of this stage) worked, but it was a plan tool in another language. Port it to `cargo xtask start-time`, so
 that the measurement stays when the plan is filed.
 
 ## Touch points
@@ -36,8 +36,18 @@ that the measurement stays when the plan is filed.
 
 ## Done when
 
-- [ ] The command and `measure.py` agree on one pair of builds, within the noise.
-- [ ] A build against itself gives an interval that includes zero.
-- [ ] A probe build of `f534ceb` plus the probes is kept in scratch as `before.exe`, for every later stage.
-- [ ] The four checks in `CLAUDE.md` pass. `cargo test` ran through `--run`.
-- [ ] `measure.py` is deleted, and no other file in the plan names it as the tool to use.
+- [x] The command and `measure.py` agree on one pair of builds, within the noise.
+- [x] A build against itself gives an interval that includes zero.
+- [x] A probe build of `f534ceb` plus the probes is kept in scratch as `before.exe`, for every later stage.
+- [x] The four checks in `CLAUDE.md` pass. `cargo test` ran through `--run`.
+- [x] `measure.py` is deleted, and no other file in the plan names it as the tool to use.
+
+## Result (2026-12-27)
+
+- `xtask/src/start_time.rs` is the command and `xtask/src/desktop.rs` the private desktop. `xtask/src/cargo.rs` holds the
+  build that `dist` and `start-time` share. A pipe replaces the output file, so `CreateFileW` was not needed.
+- Both tools on `before.exe` against the working tree, 15 starts each, in a very busy machine: `covered` +3.63 ms
+  [-3.71, +22.17] with the command, -4.10 ms [-23.76, +13.76] with `measure.py`. The medians were 61.5 and 60.5 ms.
+- The working tree against itself, 60 starts: `covered` -3.58 ms [-13.64, +9.93], `painted` -5.23 ms [-20.14, +3.89]. Every
+  interval includes zero. The machine was far busier than in the audit, so the noise was larger.
+- `before.exe` is in `D:\OverlayLock-start-scratch`.

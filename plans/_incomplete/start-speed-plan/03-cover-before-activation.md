@@ -1,6 +1,6 @@
 # 03 Cover every monitor before the first activation
 
-> **Status: not started.**
+> **Status: done 2026-12-27.**
 
 Repo: `P:\Source\Rust\OverlayLock`. Prerequisites: 02. Locked: ST1, ST2.
 
@@ -35,7 +35,23 @@ screen stays uncovered meanwhile. With `SW_SHOWNOACTIVATE` the erase follows the
 
 ## Done when
 
-- [ ] `covered` is about 8 ms earlier than in the build of stage 02 (audit: -8.5 ms [-10.0, -7.1]), for a plain start and
+- [x] `covered` is about 8 ms earlier than in the build of stage 02 (audit: -8.5 ms [-10.0, -7.1]), for a plain start and
       for `--block-keys --block-mouse`. Record the figures here.
-- [ ] `focus` is not later than before, within the noise.
-- [ ] The process tests pass through `cargo xtask start-time --run`, and the four checks in `CLAUDE.md` pass.
+- [x] `focus` is not later than before, within the noise.
+- [x] The process tests pass through `cargo xtask start-time --run`, and the four checks in `CLAUDE.md` pass.
+
+## Result (2026-12-27)
+
+Against the build of stage 02, median paired difference in ms, on a private desktop with two monitors:
+
+| Mark | Plain start, 100 starts | `--block-keys --block-mouse`, 60 starts |
+|---|---|---|
+| `covered` | -14.36 [-16.39, -13.74] | -16.93 [-20.51, -14.41] |
+| `focus` | +0.40 [-1.52, +2.12] | +1.42 [-4.05, +5.72] |
+
+- The gain is larger than in the audit, because the machine was busier. `focus` did not change measurably.
+- A test in `src/app.rs` looks at the lock between the cover and the focus step: every overlay shows and no window is active.
+  It fails with `SW_SHOW`.
+- `GetForegroundWindow` returns nothing on a private desktop. So the test with a foreground thread that does not respond
+  (#23, step 1) is an ignored test in `src/focus.rs` that needs the real desktop: stage 06 runs it with the owner. A second
+  test proves the order of the two attempts without any window.

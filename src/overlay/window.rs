@@ -1,11 +1,11 @@
 //! The overlay window class `OverlayLock.Overlay` and its window procedure.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::D2DERR_RECREATE_TARGET;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HBRUSH, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, HBRUSH, InvalidateRect, PAINTSTRUCT, UpdateWindow,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, HCURSOR, HWND_NOTOPMOST, HWND_TOPMOST, MA_ACTIVATE,
     RegisterClassExW, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursor,
@@ -18,7 +18,6 @@ use windows::core::{PCWSTR, w};
 use crate::app::App;
 use crate::monitors::Rect;
 use crate::probe;
-use crate::render::WindowText;
 
 /// The overlay window class. Tests find the overlay by this name.
 pub const CLASS: PCWSTR = w!("OverlayLock.Overlay");
@@ -26,9 +25,6 @@ pub const CLASS: PCWSTR = w!("OverlayLock.Overlay");
 /// The state of one overlay window.
 struct OverlayWindow {
     app: Rc<App>,
-    /// The Direct2D resources of the message, made on first paint. It is taken out of the cell
-    /// while in use, so no borrow is held across a Direct2D call.
-    text: Cell<Option<WindowText>>,
 }
 
 /// Registers the overlay class with a null cursor and the background brush.
@@ -54,7 +50,6 @@ pub fn register(instance: HINSTANCE, background: HBRUSH) -> windows::core::Resul
 pub fn create(app: &Rc<App>, rect: Rect, topmost: bool) -> windows::core::Result<HWND> {
     let state = Box::into_raw(Box::new(OverlayWindow {
         app: Rc::clone(app),
-        text: Cell::new(None),
     }));
     let ex_style: WINDOW_EX_STYLE = if topmost {
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST
@@ -175,7 +170,7 @@ fn handle(state: &OverlayWindow, hwnd: HWND, message: u32, wparam: WPARAM) -> Op
             Some(LRESULT(0))
         }
         WM_SIZE => {
-            refit_text(state, hwnd);
+            repaint(hwnd);
             None
         }
         WM_CHAR => {
@@ -201,11 +196,11 @@ fn handle(state: &OverlayWindow, hwnd: HWND, message: u32, wparam: WPARAM) -> Op
         }
         WM_DPICHANGED => {
             // Keep covering the monitor; ignore the suggested rectangle. The pixel size may stay
-            // the same, so the text is refitted to the new DPI here as well as on `WM_SIZE`.
+            // the same, so the text is painted at the new DPI here as well as on `WM_SIZE`.
             if let Some(rect) = app.overlays().rect_of(hwnd) {
                 let _ = place(hwnd, rect);
             }
-            refit_text(state, hwnd);
+            repaint(hwnd);
             Some(LRESULT(0))
         }
         WM_QUERYENDSESSION => Some(LRESULT(1)),
@@ -220,38 +215,30 @@ fn handle(state: &OverlayWindow, hwnd: HWND, message: u32, wparam: WPARAM) -> Op
     }
 }
 
-/// Paints an overlay. The class brush has already erased the background; with a message, Direct2D
-/// draws the background and the text over it.
+/// Paints an overlay. `BeginPaint` erases what was invalidated with the class brush, and the
+/// message, if there is one, goes over it. A message that cannot be drawn leaves the plain cover.
 fn paint(state: &OverlayWindow, hwnd: HWND) {
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: starts a paint on this window; matched by `EndPaint` below.
-    unsafe { BeginPaint(hwnd, &raw mut paint) };
-    let lost_device = state.app.text_renderer().is_some_and(|renderer| {
-        let mut text = state.text.take();
-        let result = renderer.paint(hwnd, &mut text);
-        state.text.set(text);
-        result.is_err_and(|error| error.code() == D2DERR_RECREATE_TARGET)
-    });
+    let hdc = unsafe { BeginPaint(hwnd, &raw mut paint) };
+    if let Some(renderer) = state.app.text_renderer() {
+        let _ = renderer.paint(hwnd, hdc);
+    }
     // SAFETY: ends the paint started above.
     let _ = unsafe { EndPaint(hwnd, &raw const paint) };
     probe::painted(hwnd);
-    if lost_device {
-        // SAFETY: plain call on this window; the next `WM_PAINT` makes a new target.
-        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-    }
 }
 
-/// Fits the message to the window's size and DPI, and repaints it.
-fn refit_text(state: &OverlayWindow, hwnd: HWND) {
-    let Some(renderer) = state.app.text_renderer() else {
-        return;
-    };
-    let mut text = state.text.take();
-    if renderer.resize(hwnd, &mut text).is_err() {
-        // Make everything again on the next paint.
-        text = None;
-    }
-    state.text.set(text);
+/// Asks for a paint of the whole overlay. It erases first, because the message covers only its own
+/// box and the old one may be larger.
+fn repaint(hwnd: HWND) {
     // SAFETY: plain call on this window.
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+}
+
+/// Paints an overlay before this returns, without a wait for the message loop.
+pub fn paint_now(hwnd: HWND) {
+    repaint(hwnd);
+    // SAFETY: `hwnd` is an overlay window of this thread.
+    let _ = unsafe { UpdateWindow(hwnd) };
 }

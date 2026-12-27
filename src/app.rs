@@ -1,7 +1,7 @@
 //! The state of one lock: the options, the match thread, the overlay windows and the controller
 //! window, and the single path that unlocks.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, PostMessageW, PostQuitMessage, SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow,
+    DestroyWindow, PostMessageW, PostQuitMessage, SW_SHOWNOACTIVATE, SetForegroundWindow,
     ShowWindow,
 };
 
@@ -38,8 +38,8 @@ const MAX_FOCUS_ATTEMPTS: u32 = 8;
 pub struct App {
     options: Options,
     instance: HINSTANCE,
-    /// The message renderer, made only when `--message` is given (OL8).
-    text: Option<TextRenderer>,
+    /// The message renderer, made only when `--message` is given, straight after the cover (OL8).
+    text: OnceCell<TextRenderer>,
     /// The thread that matches typed units against the password (OL6), from start to teardown.
     matching: RefCell<Option<MatchThread>>,
     overlays: OverlaySet,
@@ -65,6 +65,20 @@ pub struct App {
     detector: RefCell<SasDetector>,
     /// `true` once the lock stepped back after Ctrl+Alt+Del. It lasts until unlock (OL15).
     yielded: Cell<bool>,
+    /// Runs at each [`TestPoint`] of the start, so a test can look at the lock there or make the
+    /// start fail.
+    #[cfg(test)]
+    test_step: Cell<fn(&App, TestPoint) -> windows::core::Result<()>>,
+}
+
+/// A point of [`App::start`] at which a test can act.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TestPoint {
+    /// Every overlay was shown, and nothing after the cover has run.
+    Covered,
+    /// Every step of the start has run.
+    End,
 }
 
 impl App {
@@ -72,15 +86,10 @@ impl App {
     pub fn new(options: Options) -> windows::core::Result<Self> {
         // SAFETY: `None` asks for the handle of the executable itself, which needs no release.
         let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }?.into();
-        let text = options
-            .message
-            .as_ref()
-            .map(|style| TextRenderer::new(style, options.background))
-            .transpose()?;
         Ok(Self {
             options,
             instance,
-            text,
+            text: OnceCell::new(),
             matching: RefCell::new(None),
             overlays: OverlaySet::default(),
             kept: RefCell::new(None),
@@ -97,12 +106,14 @@ impl App {
             watch: RefCell::new(None),
             detector: RefCell::new(SasDetector::default()),
             yielded: Cell::new(false),
+            #[cfg(test)]
+            test_step: Cell::new(|_, _| Ok(())),
         })
     }
 
-    /// Gets the message renderer, if `--message` was given.
+    /// Gets the message renderer, if `--message` was given and the screen is covered.
     pub fn text_renderer(&self) -> Option<&TextRenderer> {
-        self.text.as_ref()
+        self.text.get()
     }
 
     /// Gets the module instance that owns the window classes.
@@ -116,7 +127,26 @@ impl App {
     }
 
     /// Registers the window classes, makes the controller and covers the monitors.
+    ///
+    /// The time to the covered screen matters most, so only these steps come before the cover:
+    ///
+    /// 1. the window classes and the controller, which the threads below post to
+    /// 2. the match thread, which reports a password it cannot check while the screen is free
+    /// 3. the hooks, so no key typed into the dark screen misses the match thread
+    /// 4. the monitor under the cursor, which `--monitors cursor` and the focus step need
+    ///
+    /// Every other step comes after the cover, the ones that the user notices first: the message,
+    /// then the focus, then the timers and the watches. `cargo xtask start-time` measures the start.
+    ///
+    /// A step that fails releases the lock before this returns the error, so the report of the
+    /// error never opens behind the overlays while the hooks block the input.
     pub fn start(self: &Rc<Self>) -> windows::core::Result<()> {
+        self.start_steps().inspect_err(|_| {
+            self.release();
+        })
+    }
+
+    fn start_steps(self: &Rc<Self>) -> windows::core::Result<()> {
         // SAFETY: plain GDI call; the brush is the overlay class background for the process life.
         let brush = unsafe { CreateSolidBrush(self.options.background.to_colorref()) };
         window::register(self.instance, brush)?;
@@ -134,15 +164,19 @@ impl App {
         self.start_hooks(handle)?;
         probe::mark("hooks");
         *self.kept.borrow_mut() = Some(monitors::monitor_at_cursor()?);
-        self.reconcile(true)?;
+        self.reconcile()?;
         probe::mark("covered");
+        #[cfg(test)]
+        self.test_step.get()(self, TestPoint::Covered)?;
+        self.show_message()?;
+        let focused = self.take_focus();
+        probe::mark("focus");
         if let Some(timeout) = self.options.timeout {
             controller::start_timeout(controller, timeout)?;
         }
-        if !self.take_focus() {
+        if !focused {
             controller::start_focus_timer(controller)?;
         }
-        probe::mark("focus");
         *self.zorder.borrow_mut() = Some(ZOrderWatch::start(controller)?);
         controller::start_zorder_timer(controller)?;
         probe::mark("zorder");
@@ -152,6 +186,23 @@ impl App {
             controller,
             self.options.yield_on_ctrl_alt_del,
         )?);
+        #[cfg(test)]
+        self.test_step.get()(self, TestPoint::End)?;
+        Ok(())
+    }
+
+    /// Makes the message renderer and paints the message on every overlay, if `--message` was
+    /// given.
+    fn show_message(&self) -> windows::core::Result<()> {
+        let Some(style) = &self.options.message else {
+            return Ok(());
+        };
+        let renderer = TextRenderer::new(style, self.options.background)?;
+        let _ = self.text.set(renderer);
+        probe::mark("text");
+        for hwnd in self.overlays.hwnds() {
+            window::paint_now(hwnd);
+        }
         Ok(())
     }
 
@@ -194,14 +245,7 @@ impl App {
         if self.yielded.replace(true) {
             return;
         }
-        let watch = self.watch.borrow_mut().take();
-        drop(watch);
-        let zorder = self.zorder.borrow_mut().take();
-        drop(zorder);
-        let hooks = self.hooks.borrow_mut().take();
-        if let Some(hooks) = hooks {
-            hooks.stop();
-        }
+        self.release_guards();
         // Keys typed into the hook do not join keys typed into an overlay later.
         if let Some(matching) = self.matching.borrow().as_ref() {
             matching.units().clear();
@@ -210,6 +254,19 @@ impl App {
         let foreground = foreground.filter(|window| !ours.contains(window));
         for hwnd in ours {
             window::lower(hwnd, foreground);
+        }
+    }
+
+    /// Stops everything that holds the lock except the overlays: the desktop and session watch, the
+    /// z-order guard and the input hooks.
+    fn release_guards(&self) {
+        let watch = self.watch.borrow_mut().take();
+        drop(watch);
+        let zorder = self.zorder.borrow_mut().take();
+        drop(zorder);
+        let hooks = self.hooks.borrow_mut().take();
+        if let Some(hooks) = hooks {
+            hooks.stop();
         }
     }
 
@@ -270,7 +327,7 @@ impl App {
     pub fn after_display_change(self: &Rc<Self>) {
         // A failure leaves every overlay that could be placed, and the lock stays in place, so
         // there is nothing better to do with the error here.
-        let _ = self.reconcile(false);
+        let _ = self.reconcile();
     }
 
     /// Puts every overlay back at the top of the topmost band, without activating it, if another
@@ -302,8 +359,10 @@ impl App {
         None
     }
 
-    /// Ends the lock after the message loop has ended: destroys the controller.
+    /// Ends the lock when no message loop runs, after a normal end or a failure: releases what
+    /// still holds it and destroys the controller.
     pub fn finish(&self) {
+        self.release();
         if let Some(controller) = self.controller.take() {
             // SAFETY: the controller is a window of this thread that still exists.
             let _ = unsafe { DestroyWindow(controller) };
@@ -334,19 +393,24 @@ impl App {
         }
     }
 
-    /// Destroys every overlay and ends the message loop. Runs on the controller's message.
+    /// Releases the lock and ends the message loop. Runs on the controller's message.
     pub fn teardown(&self) {
+        if self.release() {
+            // SAFETY: plain call on the UI thread.
+            unsafe { PostQuitMessage(0) };
+        }
+    }
+
+    /// Gives the screen and the input back: stops the guards and the match thread and destroys
+    /// every overlay. Only the first call acts, and it returns `true`; otherwise, `false`.
+    ///
+    /// It posts no quit message, because one in the queue closes the message box of an error at
+    /// once.
+    fn release(&self) -> bool {
         if self.torn_down.replace(true) {
-            return;
+            return false;
         }
-        let watch = self.watch.borrow_mut().take();
-        drop(watch);
-        let zorder = self.zorder.borrow_mut().take();
-        drop(zorder);
-        let hooks = self.hooks.borrow_mut().take();
-        if let Some(hooks) = hooks {
-            hooks.stop();
-        }
+        self.release_guards();
         let matching = self.matching.borrow_mut().take();
         if let Some(matching) = matching {
             matching.stop();
@@ -355,8 +419,7 @@ impl App {
             // SAFETY: each overlay is a window of this thread that still exists.
             let _ = unsafe { DestroyWindow(hwnd) };
         }
-        // SAFETY: plain call on the UI thread.
-        unsafe { PostQuitMessage(0) };
+        true
     }
 
     /// Notes that the displays changed. Each overlay receives the broadcast, so only the first
@@ -368,11 +431,15 @@ impl App {
     }
 
     /// Brings the overlay set in line with the monitors: one window per covered monitor, each
-    /// sized to its monitor. `activate` shows the cursor monitor's overlay with activation.
+    /// sized to its monitor. A new overlay shows without activation: the first activation in a
+    /// process loads the input-method code, and Windows erases the window only after that.
     ///
     /// Every change is attempted even when one fails, so one failed window never leaves another
-    /// monitor uncovered; the first failure is returned.
-    pub fn reconcile(self: &Rc<Self>, activate: bool) -> windows::core::Result<()> {
+    /// monitor uncovered; the first failure is returned. After the release it does nothing.
+    pub fn reconcile(self: &Rc<Self>) -> windows::core::Result<()> {
+        if self.torn_down.get() {
+            return Ok(());
+        }
         self.display_change_pending.set(false);
         let all = monitors::enumerate()?;
         let kept = self.kept.borrow().clone();
@@ -383,6 +450,7 @@ impl App {
         let kept = self.kept.borrow().clone();
         let mut first_error = None;
         let mut focus_orphaned = false;
+        let mut created = Vec::new();
         for change in monitors::reconcile(&self.overlays.current(), &wanted) {
             match change {
                 Change::Destroy(id) => {
@@ -409,21 +477,25 @@ impl App {
                         }
                     };
                     probe::mark("created");
+                    // In the set before it shows, because the show sends messages that read it.
                     self.overlays.insert(Overlay {
                         id: monitor.id.clone(),
                         rect: monitor.rect,
                         hwnd,
                     });
-                    let show = if activate && kept.as_ref() == Some(&monitor.id) {
-                        SW_SHOW
+                    // The cursor's monitor, where the user looks, goes dark first.
+                    if kept.as_ref() == Some(&monitor.id) {
+                        created.insert(0, hwnd);
                     } else {
-                        SW_SHOWNOACTIVATE
-                    };
-                    // SAFETY: `hwnd` was just created on this thread.
-                    let _ = unsafe { ShowWindow(hwnd, show) };
-                    probe::mark("shown");
+                        created.push(hwnd);
+                    }
                 }
             }
+        }
+        for hwnd in created {
+            // SAFETY: `hwnd` was just created on this thread.
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            probe::mark("shown");
         }
         // The focused overlay went and no other overlay existed to take the focus over (with
         // `--monitors cursor`). The lock let it go itself, so it takes it back: the one exception
@@ -474,8 +546,21 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::App;
+    use std::rc::Rc;
+    use std::sync::{Mutex, PoisonError};
+
+    use windows::Win32::Foundation::{E_FAIL, HWND};
+    use windows::Win32::Graphics::Gdi::GetUpdateRect;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW,
+        UnregisterClassW, WM_QUIT,
+    };
+    use windows::core::PCWSTR;
+
+    use super::{App, TestPoint};
     use crate::cli::{Command, parse};
+    use crate::overlay::{controller, window};
 
     fn app(args: &[&str]) -> App {
         let Ok(Command::Run(options)) = parse(args.iter().map(std::ffi::OsString::from)) else {
@@ -484,17 +569,135 @@ mod tests {
         App::new(options).expect("the app builds")
     }
 
+    /// Gets the overlay windows of this process, whether an [`App`] knows them or not.
+    fn overlays_of_this_process() -> Vec<HWND> {
+        let next = |after: Option<HWND>| {
+            // SAFETY: plain search; the class name is static.
+            unsafe { FindWindowExW(None, after, window::CLASS, PCWSTR::null()) }.ok()
+        };
+        std::iter::successors(next(None), |&hwnd| next(Some(hwnd)))
+            .filter(|&hwnd| {
+                let mut owner = 0;
+                // SAFETY: plain query; `owner` is writable.
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
+                owner == std::process::id()
+            })
+            .collect()
+    }
+
+    fn a_quit_message_waits() -> bool {
+        let mut message = MSG::default();
+        // SAFETY: `message` is writable, and the message stays in the queue of this thread.
+        unsafe { PeekMessageW(&raw mut message, None, WM_QUIT, WM_QUIT, PM_NOREMOVE) }.as_bool()
+    }
+
+    /// Runs `check` on a real start that calls `step` at each point. Only one lock runs at a time,
+    /// and its window classes go afterwards, so the next one can register them again.
+    fn with_start(
+        args: &[&str],
+        step: fn(&App, TestPoint) -> windows::core::Result<()>,
+        check: impl FnOnce(&Rc<App>, windows::core::Result<()>),
+    ) {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let app = Rc::new(app(args));
+        app.test_step.set(step);
+        let started = app.start();
+        check(&app, started);
+        app.finish();
+        for class in [window::CLASS, controller::CLASS] {
+            // SAFETY: the class name is static, and no window of the class is left.
+            unsafe { UnregisterClassW(class, Some(app.instance())) }.expect("the class goes");
+        }
+    }
+
+    /// Issue #24: the error of a late step was reported behind the overlays, with the input
+    /// still blocked.
     #[test]
-    fn no_text_renderer_without_message() {
-        assert!(app(&["-p", "go"]).text_renderer().is_none());
+    fn a_start_that_fails_late_releases_the_lock_before_it_returns() {
+        let fail_at_the_end = |app: &App, point| {
+            if point != TestPoint::End {
+                return Ok(());
+            }
+            assert!(!app.overlays.hwnds().is_empty(), "the overlays are up");
+            assert!(app.hooks.borrow().is_some(), "the hook is in");
+            assert!(app.zorder.borrow().is_some(), "the z-order guard runs");
+            assert!(app.watch.borrow().is_some(), "the session watch runs");
+            Err(E_FAIL.into())
+        };
+        let args = ["-p", "go", "--block-mouse", "--timeout", "20s"];
+        with_start(&args, fail_at_the_end, |app, started| {
+            assert_eq!(started.expect_err("the last step fails").code(), E_FAIL);
+            assert!(overlays_of_this_process().is_empty(), "no overlay is left");
+            assert!(app.overlays.hwnds().is_empty());
+            assert!(app.hooks.borrow().is_none(), "the hook is out");
+            assert!(app.matching.borrow().is_none(), "the match thread ended");
+            assert!(app.zorder.borrow().is_none());
+            assert!(app.watch.borrow().is_none());
+            app.reconcile().expect("it does nothing");
+            assert!(app.overlays.hwnds().is_empty(), "no overlay comes back");
+            app.finish();
+            assert!(!a_quit_message_waits(), "it would close the message box");
+        });
+    }
+
+    /// The first activation in a process loads the input-method code before the window is erased,
+    /// so every monitor stayed uncovered for about 8 ms longer.
+    #[test]
+    fn every_overlay_shows_before_the_first_activation() {
+        let look = |app: &App, point| {
+            // SAFETY: plain query of this thread.
+            let active = unsafe { GetActiveWindow() };
+            let ours = app.overlays.hwnds();
+            if point == TestPoint::Covered {
+                assert!(
+                    !ours.is_empty()
+                        && ours.iter().all(|&hwnd| {
+                            // SAFETY: plain query of a live window.
+                            unsafe { IsWindowVisible(hwnd) }.as_bool()
+                        })
+                );
+                assert!(active.is_invalid(), "an overlay was activated");
+            } else {
+                assert!(ours.contains(&active), "the focus step activates");
+            }
+            Ok(())
+        };
+        with_start(&["-p", "go", "--timeout", "20s"], look, |_, started| {
+            started.expect("the start succeeds");
+        });
     }
 
     #[test]
-    fn text_renderer_with_message() {
-        assert!(
-            app(&["-p", "go", "--message", "Locked"])
-                .text_renderer()
-                .is_some()
-        );
+    fn a_plain_lock_never_makes_the_text_renderer() {
+        let look = |app: &App, _| {
+            assert!(app.text_renderer().is_none());
+            Ok(())
+        };
+        with_start(&["-p", "go", "--timeout", "20s"], look, |app, started| {
+            started.expect("the start succeeds");
+            assert!(app.text_renderer().is_none());
+        });
+    }
+
+    /// Issues #25 and #38: the cover waited for the text set-up, and the text waited for the
+    /// graphics driver and the message loop.
+    #[test]
+    fn the_message_is_made_after_the_cover_and_painted_before_the_loop() {
+        let look = |app: &App, point| {
+            assert_eq!(app.text_renderer().is_some(), point == TestPoint::End);
+            if point == TestPoint::End {
+                for hwnd in app.overlays.hwnds() {
+                    // SAFETY: plain query of a live window of this thread.
+                    let waits = unsafe { GetUpdateRect(hwnd, None, false) }.as_bool();
+                    assert!(!waits, "an overlay still waits for its paint");
+                }
+            }
+            Ok(())
+        };
+        let args = ["-p", "go", "--message", "Locked", "--timeout", "20s"];
+        with_start(&args, look, |_, started| {
+            started.expect("the start succeeds");
+        });
     }
 }

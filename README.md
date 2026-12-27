@@ -304,7 +304,9 @@ cargo xtask icon
 Before you send a change, run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets
 -- -D warnings` and `cargo test --workspace`. The tests in `tests/hooks.rs` take over the keyboard
 and mouse for a few seconds, so they only run when you ask for them:
-`cargo test --test hooks -- --ignored --test-threads=1`.
+`cargo test --test hooks -- --ignored --test-threads=1`. Other tests cover the screen for a moment.
+To keep them off your screen, run `cargo xtask start-time --run cargo test --workspace`. To time the
+start of the program, run `cargo xtask start-time --help` for the options.
 
 ## Contributing
 

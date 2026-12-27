@@ -74,23 +74,26 @@ fn lock(options: Options) -> ExitStatus {
         Err(error) => return failure(&error),
     };
     probe::mark("app");
-    if let Err(error) = app.start() {
-        return failure(&error);
-    }
-    probe::started(&app);
-    let status = message_loop();
+    let ended = app.start().and_then(|()| {
+        probe::started(&app);
+        message_loop()
+    });
+    // Before any report: a message box must not open behind the overlays with the input blocked.
     app.finish();
-    status
+    match ended {
+        Ok(()) => ExitStatus::Unlocked,
+        Err(error) => failure(&error),
+    }
 }
 
 /// Runs the message loop until `WM_QUIT`.
-fn message_loop() -> ExitStatus {
+fn message_loop() -> windows::core::Result<()> {
     let mut message = MSG::default();
     loop {
         // SAFETY: `message` is a valid, writable `MSG`.
         match unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 {
-            0 => return ExitStatus::Unlocked,
-            -1 => return failure(&windows::core::Error::from_thread()),
+            0 => return Ok(()),
+            -1 => return Err(windows::core::Error::from_thread()),
             _ => {
                 // SAFETY: `message` was filled by `GetMessageW` above.
                 unsafe {

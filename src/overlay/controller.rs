@@ -18,7 +18,7 @@ use crate::app::App;
 use crate::secure_desktop::{self, Action, Signal, WM_APP_DESKTOP_SWITCH};
 
 /// The controller window class.
-const CLASS: PCWSTR = w!("OverlayLock.Controller");
+pub const CLASS: PCWSTR = w!("OverlayLock.Controller");
 
 /// The timer that retries the foreground sequence (OL10).
 const TIMER_FOCUS: usize = 1;
