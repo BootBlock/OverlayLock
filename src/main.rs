@@ -12,6 +12,7 @@ mod make_hash;
 mod monitors;
 mod overlay;
 mod password;
+mod probe;
 mod render;
 mod report;
 mod secure_desktop;
@@ -29,6 +30,7 @@ use instance::InstanceGuard;
 use report::{ExitStatus, Severity, report};
 
 fn main() -> ExitCode {
+    probe::mark("main");
     report::release_console_made_for_us();
     run().into()
 }
@@ -66,13 +68,16 @@ fn lock(options: Options) -> ExitStatus {
         Ok(None) => return ExitStatus::AlreadyLocked,
         Err(error) => return failure(&error),
     };
+    probe::mark("instance");
     let app = match App::new(options) {
         Ok(app) => Rc::new(app),
         Err(error) => return failure(&error),
     };
+    probe::mark("app");
     if let Err(error) = app.start() {
         return failure(&error);
     }
+    probe::started(&app);
     let status = message_loop();
     app.finish();
     status

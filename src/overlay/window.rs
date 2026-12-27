@@ -17,6 +17,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::app::App;
 use crate::monitors::Rect;
+use crate::probe;
 use crate::render::WindowText;
 
 /// The overlay window class. Tests find the overlay by this name.
@@ -233,6 +234,7 @@ fn paint(state: &OverlayWindow, hwnd: HWND) {
     });
     // SAFETY: ends the paint started above.
     let _ = unsafe { EndPaint(hwnd, &raw const paint) };
+    probe::painted(hwnd);
     if lost_device {
         // SAFETY: plain call on this window; the next `WM_PAINT` makes a new target.
         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };

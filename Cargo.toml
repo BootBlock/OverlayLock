@@ -48,6 +48,10 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[features]
+# Times the start and prints it (src/probe.rs). For development only: no release turns it on.
+startup-probes = ["windows/Win32_System_SystemInformation"]
+
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 

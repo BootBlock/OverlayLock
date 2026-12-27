@@ -16,6 +16,8 @@ Run all four before you finish a change, from the repository root:
 A running `overlay-lock.exe` locks the exe and fails the link. Every live run carries
 `--timeout 60s` or less, so a fault cannot leave the desktop locked.
 
+To time the start, build with `--features startup-probes` (`src/probe.rs`). Never ship that build.
+
 ## Code rules
 
 - `unsafe` only in the Win32 modules, and every `unsafe` block has a `// SAFETY:` comment.
