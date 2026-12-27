@@ -12,6 +12,8 @@
 //! Every executable carries its target in its name, so the builds for each processor can share a
 //! folder.
 //!
+//! Each executable is checked: the libraries that the start does not need must load at first use.
+//!
 //! A target is named by its short name (`x64`, `x86` or `arm64`), which the zip names use, or by
 //! its Rust target triple.
 
@@ -23,11 +25,12 @@ use std::process::Command;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 
 use crate::cargo::{EXE, cargo, repository_root};
+use crate::imports;
 
 /// The folder, under the repository root, that receives the installed build.
 const INSTALL_DIR: &str = "!Distribution";
 
-// `Target`, `TARGETS` and `exe_name`, shared with the build script's version resource.
+// `Target`, `TARGETS`, `exe_name` and `DELAYED_LIBRARIES`, shared with the build script.
 include!("../../release_targets.rs");
 
 /// The target of the machine this task runs on, which the installed build uses by default.
@@ -167,9 +170,17 @@ fn remove_superseded(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Builds the release executable for `target` and returns its path.
+/// Builds the release executable for `target`, checks that the libraries the cover does not need
+/// load late, and returns its path.
 fn build(root: &Path, target: Target) -> Result<PathBuf, String> {
-    crate::cargo::build(root, &["--target", target.triple])
+    let exe = crate::cargo::build(root, &["--target", target.triple])?;
+    let bytes =
+        fs::read(&exe).map_err(|error| format!("cannot read {}: {error}", exe.display()))?;
+    imports::read(&bytes)
+        .ok_or_else(|| "it is not a whole executable".to_string())
+        .and_then(|imports| imports::check_delayed(&imports, &DELAYED_LIBRARIES))
+        .map_err(|error| format!("{}: {error}", exe.display()))?;
+    Ok(exe)
 }
 
 /// Builds each target and writes its release zip and `SHA256SUMS.txt` into `folder`. Other files

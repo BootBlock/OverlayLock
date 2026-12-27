@@ -4,6 +4,7 @@ mod cargo;
 mod desktop;
 mod dist;
 mod icon;
+mod imports;
 mod start_time;
 
 use std::process::ExitCode;

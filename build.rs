@@ -4,11 +4,13 @@
 //! The version resource (Properties > Details) takes its values from `Cargo.toml` where it has
 //! them: the version, the author as the company, the description, the licence and the repository.
 //! The manifest's assembly identity gets the same version and the target's processor architecture.
+//!
+//! It also tells the linker which libraries to load late.
 
 use std::env;
 use std::path::PathBuf;
 
-// `Target`, `TARGETS` and `exe_name`, shared with `cargo xtask dist`'s zip names.
+// `Target`, `TARGETS`, `exe_name` and `DELAYED_LIBRARIES`, shared with `cargo xtask dist`.
 include!("release_targets.rs");
 
 const MANIFEST: &str = "assets/overlay-lock.manifest";
@@ -44,6 +46,8 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+
+    delay_libraries();
 
     let (year, month, day) = build_date();
     println!("cargo:rustc-env=OVERLAY_LOCK_BUILD_DATE={year:04}-{month:02}-{day:02}");
@@ -86,6 +90,18 @@ fn main() {
         .set("Comments", &comments);
     if let Err(error) = res.compile() {
         panic!("failed to compile the Windows resources: {error}");
+    }
+}
+
+/// Makes Windows load each of [`DELAYED_LIBRARIES`] at the first call into it. Only the MSVC linker
+/// can, and every release target uses it.
+fn delay_libraries() {
+    if cargo_env("CARGO_CFG_TARGET_ENV") != "msvc" {
+        return;
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    for library in DELAYED_LIBRARIES {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
     }
 }
 
