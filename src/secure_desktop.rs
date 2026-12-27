@@ -162,7 +162,7 @@ struct Target {
 }
 
 thread_local! {
-    /// The callback's target. The WinEvent callback has no user pointer; out-of-context callbacks
+    /// The callback's target. The `WinEvent` callback has no user pointer; out-of-context callbacks
     /// run on the thread that set the hook, the UI thread.
     static TARGET: Cell<Option<Target>> = const { Cell::new(None) };
 }

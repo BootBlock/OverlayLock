@@ -43,7 +43,7 @@ pub const WM_APP_ZORDER_CHANGED: u32 = WM_APP + 3;
 pub const MIN_RAISE_INTERVAL: Duration = Duration::from_millis(100);
 
 thread_local! {
-    /// The controller that receives [`WM_APP_ZORDER_CHANGED`]. The WinEvent callback has no user
+    /// The controller that receives [`WM_APP_ZORDER_CHANGED`]. The `WinEvent` callback has no user
     /// pointer; out-of-context callbacks run on the thread that set the hook, the UI thread.
     static CONTROLLER: Cell<Option<HWND>> = const { Cell::new(None) };
     /// `true` while a [`WM_APP_ZORDER_CHANGED`] is queued and not yet acknowledged.
