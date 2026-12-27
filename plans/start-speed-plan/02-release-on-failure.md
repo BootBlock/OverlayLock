@@ -33,7 +33,7 @@ box then opens behind the overlays. Stage 04 adds one more late step that can fa
 ## Result (2026-12-27)
 
 - `start` releases on a failure, and `finish` does the same for the message loop, before `main` reports. The test adds a
-  failing last step through `App::last_step`, which exists only in a test build. Without the release it fails:
+  failing last step through `App::test_step` (at `TestPoint::End`), which exists only in a test build. Without the release it fails:
   `no overlay is left`.
 - Against `before.exe`, 100 starts: `covered` -1.15 ms [-2.39, +0.51], `focus` -1.18 ms [-2.30, +0.46]. Both intervals
   include zero: no loss and no gain.

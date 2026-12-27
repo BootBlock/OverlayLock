@@ -99,7 +99,7 @@ depends on 04, which removes `d2d1.dll` from the imports.
 ## Reference list
 
 - `src/main.rs` (`lock`, `message_loop`, `failure`), `src/app.rs` (`App::new`, `start`, `reconcile`, `take_focus`,
-  `teardown`), `src/focus.rs`, `src/render.rs`, `src/overlay/window.rs` (`create`, `paint`, `refit_text`), `src/probe.rs`
+  `teardown`), `src/focus.rs`, `src/render.rs`, `src/overlay/window.rs` (`create`, `paint`, `repaint`, `paint_now`), `src/probe.rs`
 - `build.rs`, `Cargo.toml`, `xtask/src/main.rs`, `xtask/src/dist.rs` (import checks)
 - OL1 to OL22: `plans/_complete/overlay-lock-rewrite-plan/00-overview.md`
 - Beside this file: `prototype_gdi_text.rs` (stage 04)

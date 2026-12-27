@@ -82,6 +82,8 @@ Median paired difference in ms with `--message Locked`, on a private desktop wit
 - The old side was drawn into a WIC bitmap, so the hardware output of the old build itself was not compared.
 - For large glyphs DirectWrite recommends outlines, which the GDI bitmap draws in colour or, at 400 points, with no smoothing.
   The renderer asks for grey smoothing there. With smoothing off (aliased parameters) both sides were identical at 36 points.
-- `WM_PAINT` erases before the text goes in, on a new size or DPI only. Nobody watched that on a real screen: stage 06.
+- With the parameters of a system without ClearType (level 0, flat pixels) both sides smooth in grey, and no channel differs by
+  more than 23. The settings of the PC itself were not changed for a test.
+- `WM_PAINT` erases before the text goes in: at the first paint, where only the plain cover goes, and on a new size or DPI. Nobody watched that on a real screen: stage 06.
 - The `implement` macro adds imports of `combase.dll` (`CoCreateFreeThreadedMarshaler`). `Agile = false` does not remove it,
   because the weak references of `windows-core` use it too. Stage 05 delays it.

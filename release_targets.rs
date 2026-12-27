@@ -34,7 +34,8 @@ fn exe_name(target: Target) -> String {
 }
 
 /// The libraries that Windows loads at the first call into each one and not before `main`, because
-/// a start needs none of them before the screen is covered.
+/// a plain start needs none of them before the screen is covered. A lock with `--password-hash` loads
+/// `bcrypt.dll` earlier, because it checks the hash first.
 ///
 /// `combase.dll` and the `winrt-error` set come from the `windows` crates: the text renderer and the
 /// errors with a message.

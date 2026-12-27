@@ -28,7 +28,6 @@ features = [
     "Win32_Graphics_DirectWrite",
     # DWMWA_CLOAKED, so the z-order guard ignores cloaked windows that draw nothing.
     "Win32_Graphics_Dwm",
-    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     # PBKDF2 and random salts from CNG for --password-hash, so no cryptography crate is needed.
